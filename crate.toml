@@ -1,10 +1,14 @@
 # monkeydo's check and its release, made by crate (github.com/matta-kelly/crate) from this file: in a workspace, in
 # assembly's door, and in the merge queue's check of each change to main on the server. Each move of main whose commits ask
-# one is tagged v<version>, and .github/workflows/publish.yml puts the binary's tarball on that GitHub release.
+# one is tagged v<version>, and crate publishes the binary at that version as an OCI artifact, which a node pins in dazoo.
 crate = "3"
 name = "monkeydo"
 image = "dev"     # the check runs in the dev image, [dev] below
-ship = "source"   # the version tag; publish.yml builds the tarball from it
+ship = "source"   # the version tag, which [[artifacts]] publishes
 
 [dev]             # the dev image: the files its hash covers
 inputs = [".crate/Containerfile", "go.mod"]
+
+[[artifacts]]     # the binary, built by Containerfile with its version, as ghcr.io/matta-kelly/monkeydo:<version>
+publish = "ghcr.io/matta-kelly/monkeydo"
+containerfile = "Containerfile"
