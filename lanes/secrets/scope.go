@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -89,18 +90,27 @@ func (p pod) remove(ctx context.Context, name string) {
 	p.run(ctx, node.Cmd{Name: "podman", Args: []string{"secret", "rm", name}})
 }
 
-// consumers are the units of the Quadlets that claim name: a line Secret=<name>, or Secret=<name>,<options>. A job
-// (units.Job) is not one: its timer starts it, and it reads the new value at its next run.
+// consumers are the units of the Quadlets that claim name: a .container with a line Secret=<name>, or
+// Secret=<name>,<options>; or a .kube whose Kubernetes YAML (Yaml=) names it, as a secretKeyRef does, which kube play
+// reads at its start. The YAML is matched by the name as a whole word, so a .kube that names it for anything else is
+// restarted too: a consumer is never missed. A job (units.Job) is not one: its timer starts it, and it reads the new
+// value at its next run.
 func (p pod) consumers(ctx context.Context, name string) []string {
 	var out []string
+	word := regexp.MustCompile(`(^|[^A-Za-z0-9_.-])` + regexp.QuoteMeta(name) + `($|[^A-Za-z0-9_.-])`)
 	for _, q := range p.quadlets(ctx) {
 		if units.Job(q.data) {
 			continue
 		}
+		unit := strings.TrimSuffix(strings.TrimSuffix(q.file, ".container"), ".kube") + ".service"
 		for _, line := range strings.Split(string(q.data), "\n") {
-			v, ok := strings.CutPrefix(strings.TrimSpace(line), "Secret=")
-			if ok && (v == name || strings.HasPrefix(v, name+",")) {
-				out = append(out, strings.TrimSuffix(q.file, ".container")+".service")
+			line = strings.TrimSpace(line)
+			if v, ok := strings.CutPrefix(line, "Secret="); ok && strings.HasSuffix(q.file, ".container") && (v == name || strings.HasPrefix(v, name+",")) {
+				out = append(out, unit)
+				break
+			}
+			if v, ok := strings.CutPrefix(line, "Yaml="); ok && strings.HasSuffix(q.file, ".kube") && word.Match(p.read(ctx, strings.TrimSpace(v))) {
+				out = append(out, unit)
 				break
 			}
 		}
@@ -113,30 +123,55 @@ type quadlet struct {
 	data []byte
 }
 
-// quadlets are the .container files of this podman's systemd: root's folder, or the account's, read as the account.
-func (p pod) quadlets(ctx context.Context) []quadlet {
-	var out []quadlet
+// dir is this podman's Quadlet folder: root's, or the account's.
+func (p pod) dir() string {
 	if p.account == "" {
-		files, _ := filepath.Glob(filepath.Join(p.l.Node.Path(p.l.Quadlets), "*.container"))
-		sort.Strings(files)
-		for _, f := range files {
-			if data, err := os.ReadFile(f); err == nil {
-				out = append(out, quadlet{file: filepath.Base(f), data: data})
-			}
-		}
-		return out
+		return p.l.Node.Path(p.l.Quadlets)
 	}
-	dir := filepath.Join(p.home, ".config", "containers", "systemd")
-	list, err := p.run(ctx, node.Cmd{Name: "find", Args: []string{dir, "-mindepth", "1", "-maxdepth", "1", "-name", "*.container", "-printf", "%f\n"}})
+	return filepath.Join(p.home, ".config", "containers", "systemd")
+}
+
+// read is a file of this podman's Quadlet folder, read as its owner; nil when it cannot be read. A path that leaves the
+// folder is not read.
+func (p pod) read(ctx context.Context, file string) []byte {
+	if file == "" || filepath.IsAbs(file) || strings.Contains("/"+file+"/", "/../") {
+		return nil
+	}
+	path := filepath.Join(p.dir(), file)
+	if p.account == "" {
+		data, _ := os.ReadFile(path)
+		return data
+	}
+	data, err := p.run(ctx, node.Cmd{Name: "cat", Args: []string{path}, Raw: true})
 	if err != nil {
 		return nil
 	}
-	names := strings.Fields(list)
+	return []byte(data)
+}
+
+// quadlets are the .container and .kube files of this podman's systemd: root's folder, or the account's, read as the
+// account.
+func (p pod) quadlets(ctx context.Context) []quadlet {
+	var names []string
+	if p.account == "" {
+		for _, kind := range []string{"*.container", "*.kube"} {
+			files, _ := filepath.Glob(filepath.Join(p.dir(), kind))
+			for _, f := range files {
+				names = append(names, filepath.Base(f))
+			}
+		}
+	} else {
+		list, err := p.run(ctx, node.Cmd{Name: "find", Args: []string{p.dir(), "-mindepth", "1", "-maxdepth", "1", "(", "-name", "*.container", "-o", "-name", "*.kube", ")", "-printf", "%f\n"}})
+		if err != nil {
+			return nil
+		}
+		names = strings.Fields(list)
+	}
 	sort.Strings(names)
+	var out []quadlet
 	for _, n := range names {
-		data, err := p.run(ctx, node.Cmd{Name: "cat", Args: []string{filepath.Join(dir, n)}, Raw: true})
-		if err == nil {
-			out = append(out, quadlet{file: n, data: []byte(data)})
+		if data := p.read(ctx, n); data != nil {
+			out = append(out, quadlet{file: n, data: data})
 		}
 	}
 	return out

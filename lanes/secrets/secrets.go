@@ -120,7 +120,25 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	if bd != nil {
 		read, failed := l.readBao(ctx, bd, values[bd.login])
 		changes = append(changes, failed...)
+		docs := map[string]map[string][]byte{} // a document's keys, by its podman secret
+		var docOrder []string
+		docFailed := map[string]bool{}
+		first := map[string]baoEntry{}
 		for _, e := range bd.entries {
+			if e.key != "" {
+				name := e.podman()
+				if _, ok := docs[name]; !ok {
+					docs[name] = map[string][]byte{}
+					docOrder = append(docOrder, name)
+					first[name] = e
+				}
+				if v, ok := read[e.name]; ok {
+					docs[name][e.key] = v
+				} else {
+					docFailed[name] = true
+				}
+				continue
+			}
 			want = append(want, e.name)
 			v, ok := read[e.name]
 			if !ok {
@@ -132,6 +150,22 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 				continue
 			}
 			c, err := l.planBao(ctx, e, v)
+			if err != nil {
+				return nil, nil, err
+			}
+			if c != nil {
+				changes = append(changes, c)
+			}
+		}
+		// each document whole, or not at all: one key that could not be read leaves it as it is
+		for _, name := range docOrder {
+			want = append(want, name)
+			if docFailed[name] {
+				continue
+			}
+			e := first[name]
+			e.name, e.key = name, ""
+			c, err := l.planBao(ctx, e, document(e.secret, docs[name]))
 			if err != nil {
 				return nil, nil, err
 			}

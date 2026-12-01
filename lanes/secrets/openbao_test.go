@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -242,5 +243,126 @@ func TestTheListNeedsAnHTTPSAddressAndASealedLogin(t *testing.T) {
 		if _, err := CheckBao(src); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("%q: %v", c.body, err)
 		}
+	}
+}
+
+// kube puts a .kube on the node whose YAML reads secret by secretKeyRef, as a pod's env does.
+func (w *world) kube(unit, secret string) {
+	dir := w.node.Path("/etc/containers/systemd")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, unit+".kube"), []byte("[Kube]\nYaml="+unit+".yaml\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, unit+".yaml"), []byte("kind: Pod\nspec:\n  containers:\n  - env:\n    - name: K\n      valueFrom:\n        secretKeyRef: {name: "+secret+", key: K}\n"), 0o644)
+	w.box.claims[unit+".service"] = secret
+}
+
+// doc is the keys of the Secret document a podman secret holds, decoded.
+func doc(t *testing.T, value string) map[string]string {
+	t.Helper()
+	var d struct {
+		Kind     string            `json:"kind"`
+		Metadata map[string]string `json:"metadata"`
+		Data     map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(value), &d); err != nil || d.Kind != "Secret" {
+		t.Fatalf("not a Secret document: %v", err)
+	}
+	out := map[string]string{"metadata.name": d.Metadata["name"]}
+	for k, v := range d.Data {
+		b, err := base64.StdEncoding.DecodeString(v)
+		if err != nil {
+			t.Fatalf("%s is not base64: %v", k, err)
+		}
+		out[k] = string(b)
+	}
+	return out
+}
+
+func TestKeysFromOpenBaoMakeOneSecretDocumentAndItsKubeIsRestarted(t *testing.T) {
+	w, s := newWorld(t), newStore(t)
+	w.kube("dash", "dash")
+	w.quadlet("other", "unrelated")
+	s.put("db/dash", "password", "pw")
+	s.put("shop/admin", "store", "st")
+	w.declare(s, "dash:DB_PASSWORD db/dash password", "dash:SHOP_STORE shop/admin store")
+
+	res := w.tickWith(s)
+
+	got := doc(t, w.box.secrets["dash"])
+	if !res.OK() || got["DB_PASSWORD"] != "pw" || got["SHOP_STORE"] != "st" || got["metadata.name"] != "dash" || len(got) != 3 {
+		t.Fatalf("ok %v, document %v; log:\n%s", res.OK(), got, w.log.String())
+	}
+	if _, ok := w.box.started["dash.service"]; !ok {
+		t.Fatal("the .kube that reads the document was not restarted")
+	}
+	if _, ok := w.box.started["other.service"]; ok {
+		t.Fatal("a container that does not claim it was restarted")
+	}
+	for _, c := range w.node.Calls() {
+		if strings.Contains(c, "pw") || strings.Contains(c, base64.StdEncoding.EncodeToString([]byte("pw"))) {
+			t.Fatalf("a value is in a command line: %s", c)
+		}
+	}
+	if _, ok := w.box.secrets["dash:DB_PASSWORD"]; ok {
+		t.Fatal("a key was loaded as a podman secret of its own")
+	}
+}
+
+func TestAnUnchangedDocumentIsLeftAloneAndOneKeysRotationReloadsIt(t *testing.T) {
+	w, s := newWorld(t), newStore(t)
+	w.kube("dash", "dash")
+	s.put("db/dash", "password", "pw")
+	s.put("shop/admin", "store", "st")
+	w.declare(s, "dash:DB_PASSWORD db/dash password", "dash:SHOP_STORE shop/admin store")
+	w.tickWith(s)
+
+	n := len(w.node.Calls())
+	if res := w.tickWith(s); !res.OK() || w.log.Len() != 0 {
+		t.Fatalf("a second tick: ok %v, log %q", res.OK(), w.log.String())
+	}
+	for _, c := range w.node.Calls()[n:] {
+		if strings.Contains(c, "create") || strings.Contains(c, "restart") {
+			t.Fatalf("a second tick changed something: %s", c)
+		}
+	}
+
+	s.put("db/dash", "password", "new")
+	if res := w.tickWith(s); !res.OK() || doc(t, w.box.secrets["dash"])["DB_PASSWORD"] != "new" || doc(t, w.box.started["dash.service"])["DB_PASSWORD"] != "new" {
+		t.Fatalf("a rotation: ok %v; log:\n%s", res.OK(), w.log.String())
+	}
+}
+
+func TestADocumentWithAKeyThatCannotBeReadIsLeftWhole(t *testing.T) {
+	w, s := newWorld(t), newStore(t)
+	w.kube("dash", "dash")
+	s.put("db/dash", "password", "pw")
+	s.put("shop/admin", "store", "st")
+	w.declare(s, "dash:DB_PASSWORD db/dash password", "dash:SHOP_STORE shop/admin store")
+	w.tickWith(s)
+	before := w.box.secrets["dash"]
+	s.put("db/dash", "password", "new")
+	s.denied["shop/admin"] = true
+
+	res := w.tickWith(s)
+
+	if res.OK() || w.box.secrets["dash"] != before || !strings.Contains(w.log.String(), "permission denied") {
+		t.Fatalf("ok %v, changed %v; log:\n%s", res.OK(), w.box.secrets["dash"] != before, w.log.String())
+	}
+}
+
+func TestADocumentsListIsRefusedWhenItIsWrong(t *testing.T) {
+	for _, c := range []struct{ why, lines, want string }{
+		{"a key a Secret cannot have", "dash:BAD/KEY a/b v", "not <secret>:<key>"},
+		{"a value and a document under one name", "dash a/b v\ndash:K c/d v", "both a value and a document"},
+		{"a document also sealed", "cloudflare-token:K a/b v", "also sealed"},
+		{"a key twice", "dash:K a/b v\ndash:K c/d v", "named twice"},
+	} {
+		t.Run(c.why, func(t *testing.T) {
+			w, s := newWorld(t), newStore(t)
+			w.seal("cloudflare-token", "sealed:t")
+			w.declare(s, c.lines)
+			if res := w.tickWith(s); res.OK() || !strings.Contains(w.log.String(), c.want) {
+				t.Fatalf("ok %v; log:\n%s", res.OK(), w.log.String())
+			}
+		})
 	}
 }

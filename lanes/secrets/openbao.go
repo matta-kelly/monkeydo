@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +36,14 @@ import (
 //
 //	assembly/fireworks-api-key  fireworks/api  api_key
 //
+// A name <secret>:<key> is one key of a Kubernetes Secret document: the lines that share <secret> make the podman secret
+// <secret>, a document with each key's value, which a .kube's YAML reads by secretKeyRef (kube play takes a podman
+// secret as a Secret document, never a bare value). Each value is read from its own path, so nothing is copied. The
+// document is written the same way each time, so an unchanged one is left alone; one key that cannot be read leaves
+// the whole document as it is:
+//
+//	landl-dash:SHOPIFY_STORE  shopify/admin  store
+//
 // A name secrets/files lists is delivered as those files, as a sealed one is (files.go), and not as a podman secret.
 //
 // Each tick logs in, reads every path, and compares each value with the podman secret: one that differs is loaded and
@@ -44,13 +53,25 @@ import (
 
 var baoPath = regexp.MustCompile(`^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$`)
 
+// secretKey is a key of a Kubernetes Secret's data.
+var secretKey = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
+
 // baoEntry is one secret read from OpenBao.
 type baoEntry struct {
-	name    string // as git names it: the podman secret, or <account>/<podman secret>
+	name    string // as git names it: the podman secret, or <account>/<podman secret>, with :<key> for a document's key
 	path    string // under secret/
 	field   string // the key in that secret
 	account string // "" for root's podman
 	secret  string // the podman secret's name, in its podman
+	key     string // its key in the podman secret's Secret document; "" for a podman secret that is the value alone
+}
+
+// podman is the podman secret e loads, as git names it: <account>/<name> or <name>, with no key.
+func (e baoEntry) podman() string {
+	if name, _, ok := strings.Cut(e.name, ":"); ok {
+		return name
+	}
+	return e.name
 }
 
 // baoDecl is a node's secrets/openbao.
@@ -78,6 +99,7 @@ func Bao(src engine.Source) (*baoDecl, error) {
 	}
 	d := &baoDecl{}
 	seen := map[string]bool{}
+	kind := map[string]bool{} // a podman secret's: true when it is a document of keys
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := sc.Text()
@@ -99,8 +121,15 @@ func Bao(src engine.Source) (*baoDecl, error) {
 			}
 			d.login = fields[1]
 		case len(fields) == 3:
-			e := baoEntry{name: fields[0], path: fields[1], field: fields[2], secret: fields[0]}
-			if acct, secret, ok := strings.Cut(e.name, "/"); ok {
+			e := baoEntry{name: fields[0], path: fields[1], field: fields[2]}
+			e.secret = e.podman()
+			if _, key, ok := strings.Cut(e.name, ":"); ok {
+				if !secretKey.MatchString(key) {
+					return nil, fmt.Errorf("secrets/openbao: %q is not <secret>:<key>, a key of a Secret's data", e.name)
+				}
+				e.key = key
+			}
+			if acct, secret, ok := strings.Cut(e.secret, "/"); ok {
 				if !accountName.MatchString(acct) || acct == "root" {
 					return nil, fmt.Errorf("secrets/openbao: %q is not <account>/<name>", e.name)
 				}
@@ -112,16 +141,20 @@ func Bao(src engine.Source) (*baoDecl, error) {
 			if !baoPath.MatchString(e.path) || strings.Contains("/"+e.path+"/", "/../") || strings.Contains("/"+e.path+"/", "/./") {
 				return nil, fmt.Errorf("secrets/openbao: %s is not a clean path under secret/", e.path)
 			}
-			if e.account == "" && sealed(e.name) {
-				return nil, fmt.Errorf("secrets/openbao: %s is also sealed; a secret comes from one place", e.name)
+			if e.account == "" && sealed(e.podman()) {
+				return nil, fmt.Errorf("secrets/openbao: %s is also sealed; a secret comes from one place", e.podman())
 			}
 			if seen[e.name] {
 				return nil, fmt.Errorf("secrets/openbao: %s is named twice", e.name)
 			}
+			if k, ok := kind[e.podman()]; ok && k != (e.key != "") {
+				return nil, fmt.Errorf("secrets/openbao: %s is both a value and a document of keys", e.podman())
+			}
 			seen[e.name] = true
+			kind[e.podman()] = e.key != ""
 			d.entries = append(d.entries, e)
 		default:
-			return nil, fmt.Errorf("secrets/openbao: %q is not address <url>, login <sealed name> or [<account>/]<name> <path> <field>", strings.TrimSpace(line))
+			return nil, fmt.Errorf("secrets/openbao: %q is not address <url>, login <sealed name> or [<account>/]<name>[:<key>] <path> <field>", strings.TrimSpace(line))
 		}
 	}
 	if err := sc.Err(); err != nil {
@@ -253,6 +286,22 @@ func (l Lane) readBao(ctx context.Context, d *baoDecl, cred []byte) (map[string]
 		values[e.name] = v
 	}
 	return values, failed
+}
+
+// document is the Kubernetes Secret named secret, with each key's value: what kube play reads by secretKeyRef. Its JSON is
+// the same for the same values (keys sorted), so a value that has not changed makes the same document.
+func document(secret string, values map[string][]byte) []byte {
+	data := map[string]string{}
+	for k, v := range values {
+		data[k] = base64.StdEncoding.EncodeToString(v)
+	}
+	doc, _ := json.Marshal(struct {
+		APIVersion string            `json:"apiVersion"`
+		Kind       string            `json:"kind"`
+		Metadata   map[string]string `json:"metadata"`
+		Data       map[string]string `json:"data"`
+	}{"v1", "Secret", map[string]string{"name": secret}, data})
+	return doc
 }
 
 // planBao is the change that loads value as e's podman secret, or nil when the podman secret is value already or its

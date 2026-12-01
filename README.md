@@ -60,6 +60,13 @@ A name `<account>/<name>` in `secrets/openbao` is the Podman secret `<name>` in 
 the account's own Quadlets and restarted by its systemd. The node reads it with its own login, so an account needs no
 login of its own. Seals are the node's secret zero, so an account's secret comes from OpenBao only.
 
+A name `<secret>:<key>` in `secrets/openbao` is one key of a Kubernetes `Secret` document: the lines that share
+`<secret>` make the Podman secret `<secret>`, the document with each key's value, which a `.kube`'s YAML reads by
+`secretKeyRef` (`kube play` takes a Podman secret only as a `Secret` document). Each value comes from its own path, so
+nothing is copied. An unchanged document is left alone; a key that cannot be read leaves the whole document as it is.
+
+A secret's consumers are the `.container` files that claim it (`Secret=`) and the `.kube` files whose YAML names it.
+
 An app is a release whose run files are Quadlets: its repo ships them, with nothing about the node. They are
 `.container` files, or a `.kube` file with the Kubernetes YAML it plays (`Yaml=`, `ConfigMap=`, each `<app>.yaml` or
 `<app>.<name>.yaml`), which crate ships from a repo's definition. git holds the node's side in
