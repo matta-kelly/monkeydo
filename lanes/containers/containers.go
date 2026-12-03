@@ -3,7 +3,9 @@
 // and users/ aside) into /etc/containers/systemd; an account's from nodes/<node>/users/<account>/ (apps/ aside) into
 // the account's ~/.config/containers/systemd, run by its own systemd. Either folder also has its apps' run files and
 // the node's drop-ins for them (apps.go). The lane owns the folder whole: a file there that git lacks is stopped and
-// removed.
+// removed. An account whose folder leaves git keeps its lane while the record holds anything of it (Scopes): each of
+// its units is stopped and each file removed, as for a file that leaves a folder git still has. Its data stays: the
+// lane never removes a volume, a secret, an image or a network from Podman.
 //
 // Before anything changes, the render is proved: no placeholder left, something rendered, and Podman's generator
 // accepts it (Validate, with the generator the node has). A check outside the lane proves it with the generator it
@@ -87,6 +89,39 @@ func Accounts(src engine.Source) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// Scopes are the accounts a tick runs a lane for: each with a folder in git, and each the record holds a containers lane
+// for (recorded, the record's lane names), so an account whose folder left git has its units stopped and its files
+// removed.
+func Scopes(src engine.Source, recorded []string) []string {
+	seen := map[string]bool{}
+	for _, a := range Accounts(src) {
+		seen[a] = true
+	}
+	for _, lane := range recorded {
+		if a, ok := strings.CutPrefix(lane, "containers@"); ok && a != "" {
+			seen[a] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for a := range seen {
+		out = append(out, a)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// inGit is whether git has the account's folder. Only a folder that is not there is false: any other error is raised.
+func inGit(src engine.Source, account string) (bool, error) {
+	info, err := os.Stat(filepath.Join(src.Checkout, "nodes", src.Node, "users", account))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.IsDir(), nil
 }
 
 // Render is a scope's Quadlets as git has them, by file name, with $DOMAIN and ${DOMAIN} filled in from the node's
@@ -227,9 +262,18 @@ func (l Lane) install(ctx context.Context, src engine.Source) (map[string][]byte
 
 // Plan proves the render, then names each file to remove, then each to write, builds first and containers last, then
 // each unchanged container that uses a build that changed, and each container never started since boot. A job is
-// written, never started.
+// written, never started. For an account whose folder left git, it names each file in the account's folder to remove.
 func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]engine.Change, []string, error) {
 	l = l.defaults()
+	if l.Account != "" {
+		there, err := inGit(src, l.Account)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !there {
+			return l.retire(ctx, owned)
+		}
+	}
 	want, sc, err := l.install(ctx, src)
 	if err != nil {
 		return nil, nil, err
@@ -245,17 +289,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	if err != nil {
 		return nil, nil, err
 	}
-	var changes []engine.Change
-	var gone []string
-	for _, name := range have {
-		if _, ok := want[name]; !ok {
-			gone = append(gone, name)
-		}
-	}
-	sort.Strings(gone)
-	for _, name := range gone {
-		changes = append(changes, &change{sc: sc, w: l.Window, file: name, keep: false})
-	}
+	changes := l.removals(sc, have, want)
 
 	names := make([]string, 0, len(want))
 	for name := range want {
@@ -300,6 +334,40 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 		}
 	}
 	return changes, paths, nil
+}
+
+// removals are the changes that remove each file the scope has and want lacks, in name order.
+func (l Lane) removals(sc scope, have []string, want map[string][]byte) []engine.Change {
+	var gone []string
+	for _, name := range have {
+		if _, ok := want[name]; !ok {
+			gone = append(gone, name)
+		}
+	}
+	sort.Strings(gone)
+	var changes []engine.Change
+	for _, name := range gone {
+		changes = append(changes, &change{sc: sc, w: l.Window, file: name, keep: false})
+	}
+	return changes
+}
+
+// retire is the plan for an account whose folder left git: git wants nothing in its folder, so each file there is
+// stopped and removed as any file git lacks is. The NothingToInstall guard is for a folder git still has; a folder that
+// is gone is the declaration that the account runs no Quadlet. An account not on the node keeps what it owned.
+func (l Lane) retire(ctx context.Context, owned []string) ([]engine.Change, []string, error) {
+	sc, err := l.scope(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if sc == nil {
+		return nil, owned, nil
+	}
+	have, err := sc.list(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return l.removals(sc, have, nil), nil, nil
 }
 
 // uses says whether a unit's file names a file that moved this tick: a container's Image= a build, or a .kube's

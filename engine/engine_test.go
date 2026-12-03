@@ -159,3 +159,13 @@ func TestTheRecordSurvivesASaveAndALoad(t *testing.T) {
 		t.Fatalf("owned after a load = %v", again.Owned("files"))
 	}
 }
+
+func TestTheRecordNamesEachLaneThatOwnsSomething(t *testing.T) {
+	r := newRecord(t)
+	r.Set("containers@b", []string{"x"})
+	r.Set("containers@a", []string{"y"})
+	r.Set("files", nil)
+	if got := strings.Join(r.Lanes(), ","); got != "containers@a,containers@b" {
+		t.Fatalf("lanes = %s", got)
+	}
+}

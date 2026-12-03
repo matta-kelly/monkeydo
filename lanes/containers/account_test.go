@@ -309,3 +309,51 @@ func TestAnAccountsScopeIsRefusedWhenTheNodesPasswdCannotBeRead(t *testing.T) {
 		t.Fatalf("ok %v, err %v; want the passwd's read failure, never an empty scope", res.OK(), err)
 	}
 }
+
+func TestAnAccountWhoseFolderLeavesGitHasItsUnitsStoppedAndItsFilesRemovedButItsDataKept(t *testing.T) {
+	w := newAcctWorld(t)
+	w.git("users/assembly/assembly.container", factory)
+	w.git("users/assembly/assembly.build", build)
+	w.git("users/assembly/data.volume", "[Volume]\n")
+	if res := w.tick(); !res.OK() {
+		t.Fatalf("first tick; log:\n%s", w.log.String())
+	}
+	os.RemoveAll(filepath.Join(w.checkout, "nodes", "mutable", "n", "users", "assembly"))
+	w.box.stopped = nil
+
+	res := w.tick()
+
+	for _, f := range []string{"assembly.container", "assembly.build", "data.volume"} {
+		if _, ok := w.inHome(f); ok {
+			t.Errorf("%s is still in the account's folder", f)
+		}
+	}
+	sort.Strings(w.box.stopped)
+	if !res.OK() || strings.Join(w.box.stopped, " ") != "assembly-build.service assembly.service data-volume.service" {
+		t.Fatalf("ok %v, stopped %v; log:\n%s", res.OK(), w.box.stopped, w.log.String())
+	}
+	if owned := w.rec.Owned("containers@assembly"); len(owned) != 0 {
+		t.Fatalf("the record still owns %v", owned)
+	}
+	// the account's volumes, secrets, images and networks are its data: the lane never asks podman to remove one
+	for _, c := range w.box.n.Calls() {
+		for _, f := range strings.Fields(c) {
+			if f == "podman" {
+				t.Fatalf("the lane ran podman: %s", c)
+			}
+		}
+	}
+	if res := w.tick(); !res.OK() || w.log.Len() != 0 {
+		t.Fatalf("a tick after the removal: ok %v, log:\n%s", res.OK(), w.log.String())
+	}
+}
+
+func TestAnAccountWhoseFolderLeftGitIsRunUntilTheRecordHoldsNothingOfIt(t *testing.T) {
+	w := newAcctWorld(t)
+	w.git("users/assembly/assembly.container", factory)
+	src := engine.Source{Checkout: w.checkout, Node: "mutable/n"}
+	got := Scopes(src, []string{"containers", "containers@landl", "containers@assembly", "files", "secrets"})
+	if strings.Join(got, ",") != "assembly,landl" {
+		t.Fatalf("scopes = %v", got)
+	}
+}

@@ -151,23 +151,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	known := map[string]engine.Lane{"files": files.Lane{Node: n, Window: units.Default}, "packages": packages.Lane{Node: n}, "releases": releases.Lane{Node: n},
 		"accounts": accounts.Lane{Node: n}, "units": unitlane.Lane{Node: n, Window: units.Default},
 		"secrets": secrets.Lane{Node: n, Window: units.Default}, "containers": containers.Lane{Node: n, Window: units.Default}}
-	var lanes []engine.Lane
-	for _, name := range strings.Split(*laneList, ",") {
-		name = strings.TrimSpace(name)
-		if name == "containers" {
-			// the system's Quadlets, then each account's, each its own lane
-			lanes = append(lanes, known[name])
-			for _, a := range containers.Accounts(src) {
-				lanes = append(lanes, containers.Lane{Node: n, Window: units.Default, Account: a})
-			}
-			continue
-		}
-		lane, ok := known[name]
-		if !ok {
-			fmt.Fprintf(stderr, "monkeydo: no lane %q: files, packages, releases, accounts, secrets, containers or units\n", name)
+	names := strings.Split(*laneList, ",")
+	for i, name := range names {
+		names[i] = strings.TrimSpace(name)
+		if _, ok := known[names[i]]; !ok {
+			fmt.Fprintf(stderr, "monkeydo: no lane %q: files, packages, releases, accounts, secrets, containers or units\n", names[i])
 			return 2
 		}
-		lanes = append(lanes, lane)
 	}
 
 	// One tick at a time: a second run waits for none, it stops.
@@ -189,6 +179,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "monkeydo: the record: %v\n", err)
 		return 2
+	}
+	var lanes []engine.Lane
+	for _, name := range names {
+		lanes = append(lanes, known[name])
+		if name == "containers" {
+			// then each account's Quadlets, each its own lane: an account with a folder in git, and one whose folder
+			// left git while the record holds what its lane made
+			for _, a := range containers.Scopes(src, rec.Lanes()) {
+				lanes = append(lanes, containers.Lane{Node: n, Window: units.Default, Account: a})
+			}
+		}
 	}
 	res := engine.Run(context.Background(), src, lanes, rec, stdout)
 	if err := rec.Save(); err != nil {

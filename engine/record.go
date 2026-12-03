@@ -34,6 +34,16 @@ func LoadRecord(path string) (*Record, error) {
 // Owned is what lane owns.
 func (r *Record) Owned(lane string) []string { return append([]string(nil), r.lanes[lane]...) }
 
+// Lanes are the lanes the record holds anything for, in name order.
+func (r *Record) Lanes() []string {
+	out := make([]string, 0, len(r.lanes))
+	for lane := range r.lanes {
+		out = append(out, lane)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Set records what lane owns.
 func (r *Record) Set(lane string, owned []string) {
 	owned = append([]string(nil), owned...)

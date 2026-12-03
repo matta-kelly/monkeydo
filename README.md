@@ -76,6 +76,13 @@ new release or drop-in restarts only what it changed (a `.kube` when it or its Y
 settle is put back. Each app container and kube file runs in its own user namespace: its drop-in must set
 `UserNS=auto`, and an app file that sets `UserNS` is refused, in `check` and on the node.
 
+An account's Quadlets leave the node with its folder. When `nodes/<node>/users/<account>/` leaves git, the account's
+lane runs while the record holds anything of it: it stops each unit and removes each file in the account's
+`~/.config/containers/systemd`, as it does for one file that leaves git, and a removal that fails is put back and tried
+again on the next tick. It removes only what it wrote, never data: the account's Podman volumes, secrets, images and
+networks stay, and an operator removes them by hand when the data is to go. The account itself stays while `accounts`
+lists it.
+
 Secret values are passed on stdin only, never in arguments or logs. In an account's home, monkeydo reads and writes only
 as that account.
 
