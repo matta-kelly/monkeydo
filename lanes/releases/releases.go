@@ -1,11 +1,15 @@
 // Package releases is the lane for software a node runs that is neither a Debian package nor a container: a release
 // another repo's CI built and published, pinned in git by its digest. git lists them in nodes/<node>/releases, one a
-// line: name, version, source, digest. The source is a tarball's https URL with the sha256 of the tarball, or an OCI
+// line: name, version, source, digest, and bin=<path>[,<path>] for the programs every shell runs. The source is a tarball's https URL with the sha256 of the tarball, or an OCI
 // artifact's reference on a registry with its manifest digest, pulled with the node's registry login (fetch.go).
 //
 // A release is kept at /usr/local/lib/<name>/<version>, with current linking the one git names and prev the one
 // before it, so a program still running from the previous version keeps its files until it lets go. Older versions
 // are removed. A switch that does not read back is put back to the previous version.
+//
+// Each program bin= names, a path in the release, is linked from /usr/local/bin by its file name, through current, so
+// a new version needs no new link. A link the line no longer names, or of a release that left git, goes. A file in
+// /usr/local/bin the lane did not link is never replaced.
 package releases
 
 import (
@@ -19,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -30,6 +35,7 @@ import (
 var (
 	nameRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 	versionRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+	programRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 	digestRe  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	refRe     = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+$`)
 )
@@ -40,6 +46,7 @@ var NotOwned = []string{"monkeydo"}
 // Release is one pinned release in git.
 type Release struct {
 	Name, Version, Source, Digest string
+	Bins                          []string // the programs linked from the bin folder: paths in the release
 }
 
 // artifact is whether the source is an OCI artifact on a registry, not a tarball's URL.
@@ -49,6 +56,7 @@ func (r Release) artifact() bool { return !strings.HasPrefix(r.Source, "https://
 type Lane struct {
 	Node     node.Node
 	Dir      string       // default /usr/local/lib
+	BinDir   string       // default /usr/local/bin: where each program a release names is linked
 	AuthFile string       // default /etc/dazoo/registry-auth.json: the registry login, used when it is on the node
 	HTTP     *http.Client // default: a client with a five-minute limit
 	Scheme   string       // the registry's scheme, default https (a test's registry may be plain http)
@@ -60,6 +68,9 @@ func (Lane) Name() string { return "releases" }
 func (l Lane) paths() Lane {
 	if l.Dir == "" {
 		l.Dir = "/usr/local/lib"
+	}
+	if l.BinDir == "" {
+		l.BinDir = "/usr/local/bin"
 	}
 	if l.AuthFile == "" {
 		l.AuthFile = "/etc/dazoo/registry-auth.json"
@@ -78,6 +89,7 @@ func Read(src engine.Source) ([]Release, error) {
 	}
 	defer f.Close()
 	seen := map[string]bool{}
+	programs := map[string]string{} // a program's file name -> the release that links it
 	var out []Release
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -89,10 +101,26 @@ func Read(src engine.Source) ([]Release, error) {
 		if len(fl) == 0 {
 			continue
 		}
-		if len(fl) != 4 {
-			return nil, fmt.Errorf("releases: %q is not <name> <version> <source> <digest>", strings.TrimSpace(line))
+		if len(fl) < 4 || len(fl) > 5 {
+			return nil, fmt.Errorf("releases: %q is not <name> <version> <source> <digest> [bin=<path>[,<path>]]", strings.TrimSpace(line))
 		}
 		r := Release{Name: fl[0], Version: fl[1], Source: fl[2], Digest: fl[3]}
+		if len(fl) == 5 {
+			list, ok := strings.CutPrefix(fl[4], "bin=")
+			if !ok {
+				return nil, fmt.Errorf("releases: %s: %q is not bin=<path>[,<path>]", r.Name, fl[4])
+			}
+			for _, p := range strings.Split(list, ",") {
+				if p == "" || filepath.IsAbs(p) || filepath.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") || !programRe.MatchString(filepath.Base(p)) {
+					return nil, fmt.Errorf("releases: %s: %q is not a path in the release", r.Name, p)
+				}
+				if other, ok := programs[filepath.Base(p)]; ok {
+					return nil, fmt.Errorf("releases: %s and %s both link %s", other, r.Name, filepath.Base(p))
+				}
+				programs[filepath.Base(p)] = r.Name
+				r.Bins = append(r.Bins, p)
+			}
+		}
 		switch {
 		case !nameRe.MatchString(r.Name):
 			return nil, fmt.Errorf("releases: %q is not a release name", r.Name)
@@ -123,8 +151,13 @@ const marker = ".monkeydo-digest"
 
 func (l Lane) home(name string) string { return filepath.Join(l.Dir, name) }
 
-// installed is whether current is r's version, installed from r's digest.
+// installed is whether current is r's version, installed from r's digest, with its programs linked.
 func (l Lane) installed(r Release) bool {
+	return l.fetched(r) && l.linked(r)
+}
+
+// fetched is whether current is r's version, installed from r's digest.
+func (l Lane) fetched(r Release) bool {
 	home := l.Node.Path(l.home(r.Name))
 	cur, err := os.Readlink(filepath.Join(home, "current"))
 	if err != nil || cur != r.Version {
@@ -132,6 +165,67 @@ func (l Lane) installed(r Release) bool {
 	}
 	got, err := os.ReadFile(filepath.Join(home, r.Version, marker))
 	return err == nil && strings.TrimSpace(string(got)) == r.Digest
+}
+
+// target is where the link of a program at path in release name points: through current, as the node sees it.
+func (l Lane) target(name, path string) string { return filepath.Join(l.Dir, name, "current", path) }
+
+// links is the links in the bin folder that point into release name's current: file name -> target.
+func (l Lane) links(name string) map[string]string {
+	out := map[string]string{}
+	bin := l.Node.Path(l.BinDir)
+	entries, _ := os.ReadDir(bin)
+	prefix := filepath.Join(l.Dir, name, "current") + "/"
+	for _, e := range entries {
+		t, err := os.Readlink(filepath.Join(bin, e.Name()))
+		if err == nil && strings.HasPrefix(t, prefix) {
+			out[e.Name()] = t
+		}
+	}
+	return out
+}
+
+// linked is whether the bin folder links exactly r's programs.
+func (l Lane) linked(r Release) bool {
+	want := map[string]string{}
+	for _, p := range r.Bins {
+		want[filepath.Base(p)] = l.target(r.Name, p)
+	}
+	return reflect.DeepEqual(want, l.links(r.Name))
+}
+
+// link makes the bin folder link exactly the programs given (file name -> target) for release name: each one missing
+// is linked, and each of name's links not given goes. A file there that is not name's link is refused, never replaced.
+func (l Lane) link(name string, want map[string]string) error {
+	bin := l.Node.Path(l.BinDir)
+	have := l.links(name)
+	for base := range have {
+		if _, ok := want[base]; !ok {
+			if err := os.Remove(filepath.Join(bin, base)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		return err
+	}
+	for base, target := range want {
+		if have[base] == target {
+			continue
+		}
+		if _, ok := have[base]; !ok {
+			if _, err := os.Lstat(filepath.Join(bin, base)); err == nil {
+				return fmt.Errorf("%s is there and is not %s's link: it is left as it is", filepath.Join(l.BinDir, base), name)
+			}
+		}
+		if err := link(bin, base, target); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Plan installs each release whose current is not git's version and digest, and removes each it kept that left git.
@@ -171,7 +265,20 @@ func (c *change) Owned() bool   { return c.keep }
 func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 	home := c.l.Node.Path(c.l.home(c.r.Name))
 	if !c.keep {
+		if err := c.l.link(c.r.Name, nil); err != nil {
+			return nil, err
+		}
 		return nil, os.RemoveAll(home)
+	}
+	want := map[string]string{}
+	for _, p := range c.r.Bins {
+		want[filepath.Base(p)] = c.l.target(c.r.Name, p)
+	}
+	linksBefore := c.l.links(c.r.Name)
+	relink := func(context.Context) error { return c.l.link(c.r.Name, linksBefore) }
+	if c.l.fetched(c.r) {
+		// the version is in place: only its links change
+		return relink, c.l.link(c.r.Name, want)
 	}
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		return nil, err
@@ -195,6 +302,7 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 		if hadDir != nil && c.r.Version != before && c.r.Version != beforePrev {
 			errs = append(errs, os.RemoveAll(dir))
 		}
+		errs = append(errs, relink(ctx))
 		return errors.Join(errs...)
 	}
 	if err := c.fetch(ctx, home, dir); err != nil {
@@ -219,7 +327,7 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 			os.RemoveAll(filepath.Join(home, e.Name()))
 		}
 	}
-	return undo, nil
+	return undo, c.l.link(c.r.Name, want)
 }
 
 // fetch puts the release in dir (paths on this machine, under the node's root), proved by its digest, through a folder beside it renamed into place. A dir already
@@ -275,16 +383,23 @@ func (c *change) fetch(ctx context.Context, home, dir string) error {
 	return os.Rename(root, dir)
 }
 
-// Healthy reads back what Fix did: current is git's version, from git's digest; or the folder is gone.
+// Healthy reads back what Fix did: current is git's version, from git's digest, with its programs linked; or the
+// folder and its links are gone.
 func (c *change) Healthy(context.Context) error {
 	if !c.keep {
 		if _, err := os.Stat(c.l.Node.Path(c.l.home(c.r.Name))); err == nil {
 			return fmt.Errorf("%s is still there after its removal", c.l.home(c.r.Name))
 		}
+		if left := c.l.links(c.r.Name); len(left) != 0 {
+			return fmt.Errorf("%s still links %v after its removal", c.l.BinDir, left)
+		}
 		return nil
 	}
-	if !c.l.installed(c.r) {
+	if !c.l.fetched(c.r) {
 		return fmt.Errorf("%s/current is not %s from %s", c.l.home(c.r.Name), c.r.Version, c.r.Digest)
+	}
+	if !c.l.linked(c.r) {
+		return fmt.Errorf("%s does not link exactly %s's programs %v", c.l.BinDir, c.r.Name, c.r.Bins)
 	}
 	return nil
 }

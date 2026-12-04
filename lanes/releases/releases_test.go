@@ -314,6 +314,65 @@ func TestASecondTickChangesNothing(t *testing.T) {
 	}
 }
 
+// bin is where the program file name is linked on the node.
+func (w *world) bin(name string) string { return w.node.Path(filepath.Join("/usr/local/bin", name)) }
+
+func TestAReleaseLinksItsProgramsIntoBinThroughCurrent(t *testing.T) {
+	w := newWorld(t)
+	for _, v := range []string{"v3.4.0", "v3.5.0"} {
+		w.list(strings.TrimSuffix(w.crate(v), "\n") + " bin=bin/crate\n")
+		if res := w.tick(); !res.OK() {
+			t.Fatalf("%s: log:\n%s", v, w.log.String())
+		}
+		if got, _ := os.Readlink(w.bin("crate")); got != "/usr/local/lib/crate/current/bin/crate" {
+			t.Fatalf("%s: bin/crate -> %q", v, got)
+		}
+		if data, err := os.ReadFile(w.at("crate/current/bin/crate")); err != nil || string(data) != "crate "+v {
+			t.Fatalf("%s: the program is %q, %v", v, data, err)
+		}
+	}
+}
+
+func TestALinkTheLineDropsGoesAndSoDoTheLinksOfAReleaseThatLeftGit(t *testing.T) {
+	w := newWorld(t)
+	line := strings.TrimSuffix(w.crate("v3.4.0"), "\n")
+	w.list(line + " bin=bin/crate,hooks/pre-receive\n")
+	if res := w.tick(); !res.OK() {
+		t.Fatalf("log:\n%s", w.log.String())
+	}
+	w.list(line + " bin=bin/crate\n")
+	if res := w.tick(); !res.OK() {
+		t.Fatalf("log:\n%s", w.log.String())
+	}
+	if _, err := os.Lstat(w.bin("pre-receive")); !os.IsNotExist(err) {
+		t.Fatalf("pre-receive is still linked: %v", err)
+	}
+	if _, err := os.Lstat(w.bin("crate")); err != nil {
+		t.Fatalf("crate lost its link: %v", err)
+	}
+	w.list("")
+	if res := w.tick(); !res.OK() {
+		t.Fatalf("log:\n%s", w.log.String())
+	}
+	if _, err := os.Lstat(w.bin("crate")); !os.IsNotExist(err) {
+		t.Fatalf("crate is still linked after the release left git: %v", err)
+	}
+}
+
+func TestALinkIsNeverPutOverAFileTheLaneDidNotMake(t *testing.T) {
+	w := newWorld(t)
+	if err := node.Write(w.node, "/usr/local/bin/crate", node.File{Data: []byte("mine"), Mode: 0o755}); err != nil {
+		t.Fatal(err)
+	}
+	w.list(strings.TrimSuffix(w.crate("v3.4.0"), "\n") + " bin=bin/crate\n")
+	if res := w.tick(); res.OK() || !strings.Contains(w.log.String(), "is not crate's link") {
+		t.Fatalf("log:\n%s", w.log.String())
+	}
+	if data, _ := os.ReadFile(w.bin("crate")); string(data) != "mine" {
+		t.Fatalf("the file was replaced: %q", data)
+	}
+}
+
 func TestABadListIsRefusedWhole(t *testing.T) {
 	d := digest([]byte("x"))
 	for _, bad := range []string{
@@ -324,6 +383,11 @@ func TestABadListIsRefusedWhole(t *testing.T) {
 		"monkeydo 1.0 https://x/y.tar.gz " + d + "\n",  // the bootstrap's
 		"Crate v3 https://x/y.tar.gz " + d + "\n",      // a bad name
 		"crate v3 https://x/a.tar.gz " + d + "\ncrate v4 https://x/b.tar.gz " + d + "\n",
+		"crate v3 https://x/y.tar.gz " + d + " bin=../../etc/x\n",                              // a program outside the release
+		"crate v3 https://x/y.tar.gz " + d + " bin=/usr/bin/x\n",                               // an absolute path
+		"crate v3 https://x/y.tar.gz " + d + " links=bin/crate\n",                              // not bin=
+		"crate v3 https://x/y.tar.gz " + d + " bin=a bin=b\n",                                  // two fields
+		"a v3 https://x/a.tar.gz " + d + " bin=x\nb v3 https://x/b.tar.gz " + d + " bin=y/x\n", // one name, two releases
 	} {
 		w := newWorld(t)
 		w.list(bad)
