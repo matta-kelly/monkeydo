@@ -11,6 +11,7 @@ import (
 
 	"github.com/matta-kelly/monkeydo/live"
 	"github.com/matta-kelly/monkeydo/node"
+	"github.com/matta-kelly/monkeydo/units"
 )
 
 // help is the one list of monkeydo's verbs and their flags.
@@ -32,6 +33,15 @@ What runs now, read from the node's own checkout and state (as root; no verb tak
   monkeydo logs <scope> --container <name> [--lines N] [--since T] [--json]
       the end of a unit's journal, or of a container's own output. --lines: 100, at most 2000. --since: an RFC 3339
       time, or a duration back from now (1h, 30m)
+
+What runs now, acted on: reversible, and each refused while a tick runs (not_finished):
+  monkeydo restart <scope> <unit> [--json]
+      restart a unit the last tick installed, and judge it as a tick does: active after its window, never failed,
+      no restart of its own. Not a job, a template, or the tick's own unit
+  monkeydo rm <scope> <name>... [--json]
+      remove each container or pod a unit of the scope made that does not run: its unit makes it again at its next
+      start. Never a running one, one no unit made, a volume, an image, a secret or a network
+
   monkeydo help
 
 A scope is root (the system's systemd and root's podman) or an account with Quadlets in git. With --json, each verb
@@ -41,7 +51,7 @@ Exit status: 0, done; 1, a lane refused or a change failed (run), or not_found, 
 verb); 2, usage.
 `
 
-// liveVerb runs a verb of what runs now: status, ps or logs. open is the node, which a test gives.
+// liveVerb runs a verb of what runs now: status, ps, logs, restart or rm. open is the node, which a test gives.
 func liveVerb(args []string, stdout, stderr io.Writer, open func() (live.Live, error)) int {
 	verb := args[0]
 	fl := flag.NewFlagSet("monkeydo "+verb, flag.ContinueOnError)
@@ -90,6 +100,10 @@ func liveVerb(args []string, stdout, stderr io.Writer, open func() (live.Live, e
 		do = func(l live.Live) (any, error) { return l.UnitLogs(ctx, pos[0], pos[1], *lines, from) }
 	case verb == "logs" && len(pos) == 1 && *container != "":
 		do = func(l live.Live) (any, error) { return l.ContainerLogs(ctx, pos[0], *container, *lines, from) }
+	case verb == "restart" && len(pos) == 2:
+		do = func(l live.Live) (any, error) { return l.Restart(ctx, pos[0], pos[1], units.Default) }
+	case verb == "rm" && len(pos) >= 2:
+		do = func(l live.Live) (any, error) { return l.Remove(ctx, pos[0], pos[1:]) }
 	default:
 		return usage("wrong arguments")
 	}
@@ -98,6 +112,10 @@ func liveVerb(args []string, stdout, stderr io.Writer, open func() (live.Live, e
 		return answer(stdout, stderr, *asJSON, nil, &live.Error{Outcome: "failed", Reason: err.Error()})
 	}
 	out, err := do(l)
+	if r, ok := out.(live.Removed); ok && err == nil && !r.OK() {
+		answer(stdout, stderr, *asJSON, out, nil)
+		return 1 // a thing rm was given is not removed: each result says why
+	}
 	return answer(stdout, stderr, *asJSON, out, err)
 }
 

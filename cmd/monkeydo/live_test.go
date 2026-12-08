@@ -25,6 +25,7 @@ func TestAVerbsWrongArgumentsAreUsageAndTouchNoNode(t *testing.T) {
 		{"ps"}, {"status", "a", "b"}, {"logs", "loke"}, {"logs", "loke", "u", "--container", "c"},
 		{"logs", "loke", "u", "--lines", "0"}, {"logs", "loke", "u", "--lines", "2001"}, {"logs", "loke", "u", "--since", "yesterday"},
 		{"status", "--lines", "5"}, {"ps", "loke", "--root", "/tmp"},
+		{"restart", "loke"}, {"restart", "loke", "a", "b"}, {"rm", "loke"}, {"rm", "loke", "x", "--since", "1h"},
 	} {
 		if code, _, _ := verb(open, args...); code != 2 {
 			t.Fatalf("%q: exit %d, want 2", args, code)
@@ -48,7 +49,7 @@ func TestAVerbThatCannotReadTheNodeAnswersFailedWithItsReason(t *testing.T) {
 
 func TestHelpIsTheOneListOfVerbs(t *testing.T) {
 	code, out := call("help")
-	for _, v := range []string{"monkeydo run", "monkeydo check", "monkeydo pins", "monkeydo status", "monkeydo ps", "monkeydo logs", "monkeydo version"} {
+	for _, v := range []string{"monkeydo run", "monkeydo check", "monkeydo pins", "monkeydo status", "monkeydo ps", "monkeydo logs", "monkeydo restart", "monkeydo rm", "monkeydo version"} {
 		if code != 0 || !strings.Contains(out, v) {
 			t.Fatalf("help: exit %d, no %q:\n%s", code, v, out)
 		}

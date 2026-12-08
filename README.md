@@ -99,6 +99,8 @@ monkeydo pins  --checkout DIR --node mutable/<name>
 monkeydo status [<scope>] [--json]
 monkeydo ps     <scope> [--json]
 monkeydo logs   <scope> <unit> | --container <name>  [--lines N] [--since T] [--json]
+monkeydo restart <scope> <unit> [--json]
+monkeydo rm     <scope> <name>... [--json]
 monkeydo version
 monkeydo help
 ```
@@ -119,6 +121,10 @@ monkeydo help
   `status` gives each unit as declared and installed: one declared and not installed is one the last tick could not
   install, and `status <scope>` gives that tick's step and reason (`tick.json`). With `--json`, each prints one JSON
   object of monkeydo's own shape; an error is `{"outcome", "reason"}`, and its exit status 1.
+- `restart` and `rm` act, and undo themselves: a restart is judged as a tick judges a change (active after the window,
+  never failed, no restart of its own), and rm removes only a stopped container or pod that a unit of the scope made,
+  which its unit makes again at its next start. Each takes monkeydo's lock with no wait, so it never runs beside a tick
+  (`not_finished`). What changes what runs is a commit to git, never a verb.
 - `pins` prints what a check of the node renders from, one app release a line: its registry ref or URL, and its
   digest. It reads git alone, so the fetch that fills `--releases` runs outside the check, with its own login.
 

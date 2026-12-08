@@ -134,6 +134,7 @@ type Unit struct {
 	Result    string `json:"result"`
 	Restarts  int    `json:"restarts"`
 	Since     string `json:"since,omitempty"`
+	file      []byte // the Quadlet file git declares it by, to tell a job
 }
 
 // units are the scope's units: what git declares for it, what the last tick installed, each with its state.
@@ -143,7 +144,7 @@ func (l Live) units(ctx context.Context, scope string) ([]Unit, error) {
 		return nil, err
 	}
 	byName := map[string]*Unit{}
-	add := func(name, from string, declared, installed bool) {
+	add := func(name, from string, declared, installed bool, file []byte) {
 		u, ok := byName[name]
 		if !ok {
 			u = &Unit{Unit: name}
@@ -154,6 +155,9 @@ func (l Live) units(ctx context.Context, scope string) ([]Unit, error) {
 		}
 		u.Declared = u.Declared || declared
 		u.Installed = u.Installed || installed
+		if file != nil {
+			u.file = file
+		}
 	}
 	account := ""
 	if scope != Root {
@@ -164,14 +168,14 @@ func (l Live) units(ctx context.Context, scope string) ([]Unit, error) {
 	if err != nil && !errors.Is(err, containers.NothingToInstall) {
 		return nil, fmt.Errorf("what git declares for %s: %v", scope, err)
 	}
-	for file := range declared {
+	for file, data := range declared {
 		if quadlet(file) {
-			add(containers.Unit(file), file, true, false)
+			add(containers.Unit(file), file, true, false, data)
 		}
 	}
 	for _, path := range rec.Owned(lane.Name()) {
 		if file := filepath.Base(path); quadlet(file) && !strings.HasSuffix(filepath.Dir(path), ".d") {
-			add(containers.Unit(file), file, false, true)
+			add(containers.Unit(file), file, false, true, nil)
 		}
 	}
 	if scope == Root {
@@ -180,12 +184,12 @@ func (l Live) units(ctx context.Context, scope string) ([]Unit, error) {
 			return nil, err
 		}
 		for _, u := range listed {
-			add(u, "", true, false)
+			add(u, "", true, false, nil)
 		}
 		for _, u := range rec.Owned("units") {
-			add(u, "", false, true)
+			add(u, "", false, true, nil)
 		}
-		add(syncUnit, "", true, true) // the bootstrap's, outside monkeydo's lanes
+		add(syncUnit, "", true, true, nil) // the bootstrap's, outside monkeydo's lanes
 	}
 	names := make([]string, 0, len(byName))
 	for n := range byName {
@@ -654,6 +658,12 @@ func Text(v any) string {
 	case Log:
 		for _, l := range x.Lines {
 			fmt.Fprintf(&b, "%s %s\n", l.Time, l.Message)
+		}
+	case Acted:
+		fmt.Fprintf(&b, "%s %s: %s: %s\n", x.Scope, x.Unit, x.Outcome, x.Reason)
+	case Removed:
+		for _, a := range x.Results {
+			fmt.Fprintf(&b, "%s %s: %s: %s\n", x.Scope, a.Name, a.Outcome, a.Reason)
 		}
 	}
 	return b.String()

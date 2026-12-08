@@ -36,7 +36,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: monkeydo run|check|pins|status|ps|logs|version|help [flags] (monkeydo help)")
+		fmt.Fprintln(stderr, "usage: monkeydo run|check|pins|status|ps|logs|restart|rm|version|help [flags] (monkeydo help)")
 		return 2
 	}
 	switch args[0] {
@@ -46,11 +46,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, help)
 		return 0
-	case "status", "ps", "logs":
+	case "status", "ps", "logs", "restart", "rm":
 		return liveVerb(args, stdout, stderr, openNode)
 	case "run", "check", "pins":
 	default:
-		fmt.Fprintf(stderr, "monkeydo: no command %q: run, check, pins, status, ps, logs, version or help\n", args[0])
+		fmt.Fprintf(stderr, "monkeydo: no command %q: run, check, pins, status, ps, logs, restart, rm, version or help\n", args[0])
 		return 2
 	}
 	fl := flag.NewFlagSet("monkeydo "+args[0], flag.ContinueOnError)
