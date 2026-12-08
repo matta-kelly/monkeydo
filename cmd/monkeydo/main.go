@@ -1,13 +1,7 @@
 // monkeydo keeps a node true to git: each tick it compares a dazoo checkout with the node, changes what differs, and
 // puts back a change that fails its health check.
 //
-//	monkeydo run --checkout DIR --node mutable/<name> [--lanes files,packages,releases,accounts,secrets,containers,units] [--root /] [--state /var/lib/monkeydo]
-//	monkeydo check --checkout DIR --node mutable/<name> [--quadlet GENERATOR] [--releases OCI-LAYOUT]
-//	monkeydo pins  --checkout DIR --node mutable/<name>
-//	monkeydo version
-//
-// Exit status: 0, the node is true to git; 1, a lane refused or a change failed (the log names it); 2, monkeydo itself
-// could not run (bad usage, the lock, the record).
+// Its verbs and flags are one list, help (live.go): monkeydo help prints it.
 package main
 
 import (
@@ -42,16 +36,21 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: monkeydo run|check|pins|version [flags]")
+		fmt.Fprintln(stderr, "usage: monkeydo run|check|pins|status|ps|logs|version|help [flags] (monkeydo help)")
 		return 2
 	}
 	switch args[0] {
 	case "version":
 		fmt.Fprintln(stdout, version)
 		return 0
+	case "help", "-h", "--help":
+		fmt.Fprint(stdout, help)
+		return 0
+	case "status", "ps", "logs":
+		return liveVerb(args, stdout, stderr, openNode)
 	case "run", "check", "pins":
 	default:
-		fmt.Fprintf(stderr, "monkeydo: no command %q: run, check, pins or version\n", args[0])
+		fmt.Fprintf(stderr, "monkeydo: no command %q: run, check, pins, status, ps, logs, version or help\n", args[0])
 		return 2
 	}
 	fl := flag.NewFlagSet("monkeydo "+args[0], flag.ContinueOnError)

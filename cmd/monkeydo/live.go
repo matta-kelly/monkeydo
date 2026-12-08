@@ -1,0 +1,129 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/matta-kelly/monkeydo/live"
+	"github.com/matta-kelly/monkeydo/node"
+)
+
+// help is the one list of monkeydo's verbs and their flags.
+const help = `monkeydo keeps a node true to git, and shows what runs on it now.
+
+The tick:
+  monkeydo run --checkout DIR --node mutable/<name> [--lanes files,...] [--root /] [--state /var/lib/monkeydo]
+  monkeydo check --checkout DIR --node mutable/<name> [--quadlet GENERATOR] [--releases OCI-LAYOUT]
+  monkeydo pins --checkout DIR --node mutable/<name>
+  monkeydo version
+
+What runs now, read from the node's own checkout and state (as root; no verb takes a path):
+  monkeydo status [<scope>] [--json]
+      the node: the tick's unit, the last tick, and each scope's units counted. With a scope: the last tick's
+      failures for it, and each unit, declared by git and installed by the tick, with its state
+  monkeydo ps <scope> [--json]
+      the scope's containers and pods, each with the unit that made it
+  monkeydo logs <scope> <unit> [--lines N] [--since T] [--json]
+  monkeydo logs <scope> --container <name> [--lines N] [--since T] [--json]
+      the end of a unit's journal, or of a container's own output. --lines: 100, at most 2000. --since: an RFC 3339
+      time, or a duration back from now (1h, 30m)
+  monkeydo help
+
+A scope is root (the system's systemd and root's podman) or an account with Quadlets in git. With --json, each verb
+prints one JSON object; an error is {"outcome": ..., "reason": ...}, and its reason says the next step.
+
+Exit status: 0, done; 1, a lane refused or a change failed (run), or not_found, refused, not_finished or failed (a
+verb); 2, usage.
+`
+
+// liveVerb runs a verb of what runs now: status, ps or logs. open is the node, which a test gives.
+func liveVerb(args []string, stdout, stderr io.Writer, open func() (live.Live, error)) int {
+	verb := args[0]
+	fl := flag.NewFlagSet("monkeydo "+verb, flag.ContinueOnError)
+	fl.SetOutput(stderr)
+	asJSON := fl.Bool("json", false, "print one JSON object")
+	lines := fl.Int("lines", 100, "logs: the last N lines, at most 2000")
+	since := fl.String("since", "", "logs: an RFC 3339 time, or a duration back from now (1h, 30m)")
+	container := fl.String("container", "", "logs: a container's own output, not a unit's journal")
+	// flags and the scope, unit and the rest in any order
+	var pos []string
+	rest := args[1:]
+	for {
+		if err := fl.Parse(rest); err != nil {
+			return 2
+		}
+		if fl.NArg() == 0 {
+			break
+		}
+		pos = append(pos, fl.Arg(0))
+		rest = fl.Args()[1:]
+	}
+	usage := func(msg string) int {
+		fmt.Fprintf(stderr, "monkeydo %s: %s (monkeydo help)\n", verb, msg)
+		return 2
+	}
+	if *lines < 1 || *lines > live.MaxLines {
+		return usage(fmt.Sprintf("--lines %d: from 1 to %d", *lines, live.MaxLines))
+	}
+	from, err := live.Since(*since, time.Now())
+	if err != nil {
+		return usage(err.Error())
+	}
+	if verb != "logs" && (*since != "" || *container != "" || *lines != 100) {
+		return usage("--lines, --since and --container are logs' flags")
+	}
+	ctx := context.Background()
+	var do func(l live.Live) (any, error)
+	switch {
+	case verb == "status" && len(pos) == 0:
+		do = func(l live.Live) (any, error) { return l.Status(ctx, version) }
+	case verb == "status" && len(pos) == 1:
+		do = func(l live.Live) (any, error) { return l.ScopeStatus(ctx, pos[0]) }
+	case verb == "ps" && len(pos) == 1:
+		do = func(l live.Live) (any, error) { return l.PS(ctx, pos[0]) }
+	case verb == "logs" && len(pos) == 2 && *container == "":
+		do = func(l live.Live) (any, error) { return l.UnitLogs(ctx, pos[0], pos[1], *lines, from) }
+	case verb == "logs" && len(pos) == 1 && *container != "":
+		do = func(l live.Live) (any, error) { return l.ContainerLogs(ctx, pos[0], *container, *lines, from) }
+	default:
+		return usage("wrong arguments")
+	}
+	l, err := open()
+	if err != nil {
+		return answer(stdout, stderr, *asJSON, nil, &live.Error{Outcome: "failed", Reason: err.Error()})
+	}
+	out, err := do(l)
+	return answer(stdout, stderr, *asJSON, out, err)
+}
+
+// answer prints a verb's answer, or its error with the outcome, and is its exit status.
+func answer(stdout, stderr io.Writer, asJSON bool, out any, err error) int {
+	if err != nil {
+		var e *live.Error
+		if !errors.As(err, &e) {
+			e = &live.Error{Outcome: "failed", Reason: err.Error()}
+		}
+		if asJSON {
+			json.NewEncoder(stdout).Encode(e)
+		} else {
+			fmt.Fprintf(stderr, "monkeydo: %s: %s\n", e.Outcome, e.Reason)
+		}
+		return 1
+	}
+	if asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		enc.Encode(out)
+	} else {
+		fmt.Fprint(stdout, live.Text(out))
+	}
+	return 0
+}
+
+// openNode is the machine this runs on.
+func openNode() (live.Live, error) { return live.Open(node.Real{Root: "/"}) }

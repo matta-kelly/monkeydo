@@ -96,8 +96,14 @@ as that account.
 monkeydo run   --checkout DIR --node mutable/<name> [--lanes files,packages,releases,accounts,secrets,containers,units]
 monkeydo check --checkout DIR --node mutable/<name> [--quadlet GENERATOR] [--releases OCI-LAYOUT]
 monkeydo pins  --checkout DIR --node mutable/<name>
+monkeydo status [<scope>] [--json]
+monkeydo ps     <scope> [--json]
+monkeydo logs   <scope> <unit> | --container <name>  [--lines N] [--since T] [--json]
 monkeydo version
+monkeydo help
 ```
+
+`monkeydo help` is the one list of the verbs and their flags.
 
 - `run` applies the lanes to the host. Use `--root` and `--state` to point it at another root and record folder.
 - `check` proves a declaration without a host, for CI, from the commit alone: its verdict never depends on the machine
@@ -105,6 +111,14 @@ monkeydo version
   on a scratch root that the commit makes: each app's release installed from `--releases`, an OCI image layout of the
   releases fetched before the check, each blob proved by its pinned digest; and a passwd with each account git keeps.
   With `--quadlet`, it also validates every Quadlet render with that generator.
+- `status`, `ps` and `logs` show what runs on the node now, and change nothing. A scope is `root` (the system's
+  systemd and root's podman) or an account with Quadlets in git. Each reads the node's own checkout
+  (`/var/lib/dazoo/repo`), its name (`/etc/dazoo/sync.env`) and its state (`/var/lib/monkeydo`), and no verb takes a
+  path, so they run as root for a caller who is not (sudo). Every scope, unit and container a caller names must be one
+  monkeydo knows: a unit git declares for the scope or the last tick installed, a container of the scope's podman.
+  `status` gives each unit as declared and installed: one declared and not installed is one the last tick could not
+  install, and `status <scope>` gives that tick's step and reason (`tick.json`). With `--json`, each prints one JSON
+  object of monkeydo's own shape; an error is `{"outcome", "reason"}`, and its exit status 1.
 - `pins` prints what a check of the node renders from, one app release a line: its registry ref or URL, and its
   digest. It reads git alone, so the fetch that fills `--releases` runs outside the check, with its own login.
 
