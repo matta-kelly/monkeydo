@@ -424,7 +424,8 @@ func (l Live) PS(ctx context.Context, name string) (Containers, error) {
 		return Containers{}, err
 	}
 	out := Containers{Scope: scope, Containers: []Container{}, Pods: []Pod{}}
-	raw, err := l.podman(ctx, acct, "ps", "--all", "--format", "json")
+	// --pod fills each container's PodName, which names its pod's unit
+	raw, err := l.podman(ctx, acct, "ps", "--all", "--pod", "--format", "json")
 	if err != nil {
 		return out, fmt.Errorf("podman ps: %v", err)
 	}
