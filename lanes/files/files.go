@@ -111,6 +111,13 @@ func read(roots ...string) (map[string]node.File, error) {
 			if info.Mode().Perm()&0o100 != 0 {
 				mode = 0o755
 			}
+			if isSudoers(path) {
+				// sudo reads no file in sudoers.d whose name has a dot or ends in ~: one would be a rule that does nothing
+				if name := filepath.Base(path); strings.Contains(name, ".") || strings.HasSuffix(name, "~") {
+					return fmt.Errorf("%s: sudo skips a file in sudoers.d whose name has a dot or ends in ~", path)
+				}
+				mode = 0o440 // as sudo wants its files: read-only, and no other's
+			}
 			want[path] = node.File{Data: data, Mode: mode}
 			return nil
 		})
@@ -150,6 +157,12 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 		}
 		return c.live(ctx, had)
 	}
+	if c.keep && isSudoers(c.path) {
+		// one bad file in sudoers.d stops all of sudo, so the file is proved before it is put in place
+		if err := c.prove(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if c.keep {
 		err = node.Write(c.n, c.path, c.want)
 	} else {
@@ -165,6 +178,12 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 func (c *change) Healthy(ctx context.Context) error {
 	if err := c.live(ctx, c.keep); err != nil {
 		return err
+	}
+	if isSudoers(c.path) {
+		// the whole of sudo's configuration with the file in place, or gone: a rule may clash with another file's
+		if _, err := c.n.Run(ctx, "visudo", "-c"); err != nil {
+			return err
+		}
 	}
 	if c.keep && isSysctl(c.path) {
 		for _, kv := range sysctlValues(c.want.Data) {
@@ -239,6 +258,24 @@ func restartable(path string) string {
 		}
 	}
 	return ""
+}
+
+const sudoersDir = "/etc/sudoers.d/"
+
+func isSudoers(path string) bool { return strings.HasPrefix(path, sudoersDir) }
+
+// prove has visudo read the file as sudo would, before it is in place: a copy beside it whose name has a dot, which
+// sudo never reads, so a file that fails the proof is never one sudo reads.
+func (c *change) prove(ctx context.Context) error {
+	check := sudoersDir + "." + filepath.Base(c.path) + ".proof"
+	if err := node.Write(c.n, check, c.want); err != nil {
+		return err
+	}
+	defer node.Remove(c.n, check)
+	if _, err := c.n.Run(ctx, "visudo", "-cf", c.n.Path(check)); err != nil {
+		return fmt.Errorf("visudo refuses it: %w", err)
+	}
+	return nil
 }
 
 func isSysctl(path string) bool {

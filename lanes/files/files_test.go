@@ -307,3 +307,75 @@ func contains(xs []string, x string) bool {
 	}
 	return false
 }
+
+func TestASudoersFileIsProvedBeforeItIsPutInPlaceAnd0440(t *testing.T) {
+	w := newWorld(t)
+	w.git("mutable/n", "sudoers.d/seat", "mkultra ALL=(root) NOPASSWD: /usr/bin/true\n", 0o644)
+
+	res := w.tick()
+
+	if data, mode, ok := w.onBox("/etc/sudoers.d/seat"); !ok || mode != 0o440 || data != "mkultra ALL=(root) NOPASSWD: /usr/bin/true\n" || !res.OK() {
+		t.Fatalf("on box %q mode %o ok %v; tick ok %v", data, mode, ok, res.OK())
+	}
+	// the copy is proved before the file is in place, then the whole config with it
+	calls := w.node.Calls()
+	proof, whole := -1, -1
+	for i, c := range calls {
+		switch c {
+		case "visudo -cf " + w.node.Path("/etc/sudoers.d/.seat.proof"):
+			proof = i
+		case "visudo -c":
+			whole = i
+		}
+	}
+	if proof == -1 || whole == -1 || proof > whole {
+		t.Fatalf("want the proof of the copy, then the whole config: %q", calls)
+	}
+	if _, _, ok := w.onBox("/etc/sudoers.d/.seat.proof"); ok {
+		t.Fatal("the proof's copy was left behind")
+	}
+}
+
+func TestASudoersFileVisudoRefusesIsNeverPutInPlace(t *testing.T) {
+	w := newWorld(t)
+	w.box("/etc/sudoers.d/seat", "mkultra ALL=(root) NOPASSWD: /usr/bin/true\n", 0o440)
+	w.git("mutable/n", "sudoers.d/seat", "mkultra ALL=(root NOPASSWD\n", 0o644)
+	w.node.Fails["visudo -cf "+w.node.Path("/etc/sudoers.d/.seat.proof")] = "syntax error near line 1"
+
+	res := w.tick()
+
+	if data, _, _ := w.onBox("/etc/sudoers.d/seat"); data != "mkultra ALL=(root) NOPASSWD: /usr/bin/true\n" || res.OK() {
+		t.Fatalf("on box %q, ok %v; want the old file, never the refused one", data, res.OK())
+	}
+	for _, c := range w.node.Calls() {
+		if c == "visudo -c" {
+			t.Fatal("the refused file reached the whole config's check, so it was in place")
+		}
+	}
+	if _, _, ok := w.onBox("/etc/sudoers.d/.seat.proof"); ok {
+		t.Fatal("the proof's copy was left behind")
+	}
+}
+
+func TestASudoersFileTheWholeConfigRefusesIsPutBack(t *testing.T) {
+	w := newWorld(t)
+	w.box("/etc/sudoers.d/seat", "old\n", 0o440)
+	w.git("mutable/n", "sudoers.d/seat", "new\n", 0o644)
+	w.node.Fails["visudo -c"] = "a clash with another file"
+
+	res := w.tick()
+
+	if data, _, _ := w.onBox("/etc/sudoers.d/seat"); data != "old\n" || res.OK() {
+		t.Fatalf("on box %q, ok %v; want the old file back", data, res.OK())
+	}
+}
+
+func TestASudoersFileSudoWouldSkipIsRefused(t *testing.T) {
+	for _, name := range []string{"seat.conf", "seat~"} {
+		w := newWorld(t)
+		w.git("mutable/n", "sudoers.d/"+name, "x\n", 0o644)
+		if n, err := Check(engine.Source{Checkout: w.checkout, Node: "mutable/n"}); err == nil || !strings.Contains(err.Error(), "skips") {
+			t.Fatalf("%s: checked %d, err %v; want it refused, saying sudo skips it", name, n, err)
+		}
+	}
+}
