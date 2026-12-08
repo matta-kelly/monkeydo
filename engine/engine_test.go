@@ -3,11 +3,14 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeChange records what the engine did with it.
@@ -74,7 +77,7 @@ func TestAnUnhealthyChangeIsRolledBackAloneAndTheRestHold(t *testing.T) {
 	if !after.fixed {
 		t.Fatal("the change after the failed one was not applied")
 	}
-	if got := res.Failed["files"]; !reflect.DeepEqual(got, []string{"/etc/b"}) {
+	if got := res.Things("files"); !reflect.DeepEqual(got, []string{"/etc/b"}) {
 		t.Fatalf("failed = %v, want [/etc/b]", got)
 	}
 	if got := rec.Owned("files"); !reflect.DeepEqual(got, []string{"/etc/a", "/etc/c"}) {
@@ -126,7 +129,7 @@ func TestARefusedLaneChangesNothingAndTheNextLaneRuns(t *testing.T) {
 	if !reflect.DeepEqual(rec.Owned("packages"), []string{"catatonit"}) {
 		t.Fatalf("the next lane did not run: %v", rec.Owned("packages"))
 	}
-	if !reflect.DeepEqual(res.Failed["files"], []string{"files"}) || !strings.Contains(log.String(), "files: refused") {
+	if !reflect.DeepEqual(res.Things("files"), []string{"files"}) || !strings.Contains(log.String(), "files: refused") {
 		t.Fatalf("failed %v, log:\n%s", res.Failed, log.String())
 	}
 }
@@ -168,4 +171,75 @@ func TestTheRecordNamesEachLaneThatOwnsSomething(t *testing.T) {
 	if got := strings.Join(r.Lanes(), ","); got != "containers@a,containers@b" {
 		t.Fatalf("lanes = %s", got)
 	}
+}
+
+func TestEachFailureKeepsItsStepAndItsReasonForTheTicksStatus(t *testing.T) {
+	refused := &fakeLane{name: "files", err: errors.New("a file names a path monkeydo may not own")}
+	unmade := &fakeChange{thing: "catatonit", owned: true, fixErr: errors.New("no such package")}
+	unhealthy := &fakeChange{thing: "loke.kube", owned: true, healthyErr: errors.New("loke.service failed")}
+	held := &fakeLane{name: "units", changes: []*fakeChange{{thing: "a.timer", owned: true}}, want: []string{"a.timer"}}
+	lanes := []Lane{refused, &fakeLane{name: "packages", changes: []*fakeChange{unmade}}, &fakeLane{name: "containers@loke", changes: []*fakeChange{unhealthy}}, held}
+
+	res := Run(context.Background(), Source{}, lanes, newRecord(t), &bytes.Buffer{})
+	at := time.Date(2026, 12, 8, 14, 6, 16, 0, time.UTC)
+	tick := res.Tick(at, "0.11.0", "5224a70")
+
+	want := Tick{At: at, Version: "0.11.0", Rev: "5224a70", OK: false, Lanes: []TickLane{
+		{Lane: "files", Failed: []Failure{{Thing: "files", Step: "plan", Reason: "a file names a path monkeydo may not own"}}},
+		{Lane: "packages", Failed: []Failure{{Thing: "catatonit", Step: "fix", Reason: "no such package"}}},
+		{Lane: "containers@loke", Failed: []Failure{{Thing: "loke.kube", Step: "healthy", Reason: "loke.service failed"}}},
+		{Lane: "units", OK: true},
+	}}
+	if !reflect.DeepEqual(tick, want) {
+		t.Fatalf("the tick's status:\n got %+v\nwant %+v", tick, want)
+	}
+}
+
+func TestAChangeThatCouldNotBePutBackSaysSo(t *testing.T) {
+	stuck := &stuckChange{}
+	res := Run(context.Background(), Source{}, []Lane{&anyLane{name: "files", changes: []Change{stuck}}}, newRecord(t), &bytes.Buffer{})
+	f := res.Failed["files"]
+	if len(f) != 1 || f[0].Step != "rollback" || !strings.Contains(f[0].Reason, "did not take") || !strings.Contains(f[0].Reason, "disk full") {
+		t.Fatalf("failures %+v; want one at rollback, with both reasons", f)
+	}
+}
+
+func TestTheTicksStatusIsWrittenWholeAndOnlyRootReadsIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tick.json")
+	tick := Tick{At: time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC), Version: "dev", OK: true, Lanes: []TickLane{{Lane: "files", OK: true}}}
+	if err := SaveTick(path, tick); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("stat %v, mode %v; want 0600", err, info.Mode().Perm())
+	}
+	data, _ := os.ReadFile(path)
+	var back Tick
+	if err := json.Unmarshal(data, &back); err != nil || !reflect.DeepEqual(back, tick) {
+		t.Fatalf("read back %+v, %v; want %+v", back, err, tick)
+	}
+	if _, err := os.Stat(path + ".new"); !os.IsNotExist(err) {
+		t.Fatal("the temporary file was left behind")
+	}
+}
+
+// stuckChange does not take, and cannot be put back.
+type stuckChange struct{}
+
+func (stuckChange) Thing() string { return "/etc/a" }
+func (stuckChange) Owned() bool   { return true }
+func (stuckChange) Fix(context.Context) (Undo, error) {
+	return func(context.Context) error { return errors.New("disk full") }, nil
+}
+func (stuckChange) Healthy(context.Context) error { return errors.New("did not take") }
+
+type anyLane struct {
+	name    string
+	changes []Change
+}
+
+func (l *anyLane) Name() string { return l.name }
+func (l *anyLane) Plan(context.Context, Source, []string) ([]Change, []string, error) {
+	return l.changes, nil, nil
 }

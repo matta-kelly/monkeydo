@@ -181,7 +181,7 @@ func TestAUnitThatFailsToSettleIsPutBackAndNotOwned(t *testing.T) {
 
 	res := w.tick()
 
-	if res.OK() || !reflect.DeepEqual(res.Failed["units"], []string{"bad.service"}) || !strings.Contains(w.log.String(), "bad.service: rolled back") {
+	if res.OK() || !reflect.DeepEqual(res.Things("units"), []string{"bad.service"}) || !strings.Contains(w.log.String(), "bad.service: rolled back") {
 		t.Fatalf("failed %v; log:\n%s", res.Failed, w.log.String())
 	}
 	if bad := w.sd["bad.service"]; bad.file != "disabled" || !w.sd["good.service"].active {
@@ -196,7 +196,7 @@ func TestAUnitWithNoFileFailsAloneAndNamesWhy(t *testing.T) {
 	w := newWorld(t, systemd{"a.timer": {load: "loaded", file: "disabled"}})
 	w.list("a.timer\nnope.service\n")
 	res := w.tick()
-	if res.OK() || !reflect.DeepEqual(res.Failed["units"], []string{"nope.service"}) || !w.sd["a.timer"].active ||
+	if res.OK() || !reflect.DeepEqual(res.Things("units"), []string{"nope.service"}) || !w.sd["a.timer"].active ||
 		!strings.Contains(w.log.String(), "not a unit on this node") {
 		t.Fatalf("failed %v; log:\n%s", res.Failed, w.log.String())
 	}

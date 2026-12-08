@@ -17,9 +17,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/matta-kelly/monkeydo/engine"
 	"github.com/matta-kelly/monkeydo/lanes/accounts"
@@ -196,8 +198,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "monkeydo: the record: %v\n", err)
 		return 2
 	}
+	// the tick's status, beside the record: what a reader learns why a thing is not on the node from
+	if err := engine.SaveTick(filepath.Join(*state, "tick.json"), res.Tick(time.Now(), version, checkoutRev(*checkout))); err != nil {
+		fmt.Fprintf(stderr, "monkeydo: the tick's status: %v\n", err)
+		return 2
+	}
 	if !res.OK() {
 		return 1
 	}
 	return 0
+}
+
+// checkoutRev is the checkout's commit, short, or empty when it cannot be read: the status names what it ran, and a
+// checkout that is no git repo (a test's) has none.
+func checkoutRev(dir string) string {
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "--short", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }

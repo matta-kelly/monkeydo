@@ -153,7 +153,7 @@ func TestAPackageAptCannotFindFailsAloneAndTheRestInstall(t *testing.T) {
 
 	res := w.tick()
 
-	if res.OK() || !reflect.DeepEqual(res.Failed["packages"], []string{"nosuchpkg"}) {
+	if res.OK() || !reflect.DeepEqual(res.Things("packages"), []string{"nosuchpkg"}) {
 		t.Fatalf("failed = %v", res.Failed)
 	}
 	if !w.apt.installed["catatonit"] || !w.apt.installed["uidmap"] {

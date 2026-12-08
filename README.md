@@ -21,6 +21,10 @@ engine takes the same steps:
 A run with nothing to change does nothing. monkeydo keeps a record of what it owns, so a thing removed from git is
 removed from the host, and nothing it did not create is touched.
 
+Each run leaves its status in `/var/lib/monkeydo/tick.json` (mode 0600, beside the record): when it ran, the version
+and the checkout's commit, and each lane's outcome, with each failure's thing, its step (`plan`, `fix`, `healthy` or
+`rollback`) and its reason. It says why a thing is not on the node, so no reader parses the log.
+
 ## Lanes
 
 | Lane | Source in the repo | What it keeps |

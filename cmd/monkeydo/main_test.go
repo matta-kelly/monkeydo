@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,6 +47,18 @@ func TestRunWritesTheNodesFilesAndASecondRunDoesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(state, "record.json")); err != nil {
 		t.Fatalf("no record: %v", err)
+	}
+	// the tick's status beside it: each lane it ran, all held
+	data, err := os.ReadFile(filepath.Join(state, "tick.json"))
+	var tick struct {
+		OK    bool `json:"ok"`
+		Lanes []struct {
+			Lane string `json:"lane"`
+			OK   bool   `json:"ok"`
+		} `json:"lanes"`
+	}
+	if err != nil || json.Unmarshal(data, &tick) != nil || !tick.OK || len(tick.Lanes) == 0 || tick.Lanes[0].Lane != "files" || !tick.Lanes[0].OK {
+		t.Fatalf("the tick's status: %s, %v", data, err)
 	}
 
 	code, out = call(append([]string{"run"}, flags...)...)

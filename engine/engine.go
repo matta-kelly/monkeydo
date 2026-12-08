@@ -41,31 +41,53 @@ type Lane interface {
 	Plan(ctx context.Context, src Source, owned []string) (changes []Change, want []string, err error)
 }
 
-// Result is what a tick did: each lane's things that failed. An empty result is a node true to git.
+// Result is what a tick did: the lanes it ran, in order, and each lane's failures. An empty Failed is a node true to
+// git.
 type Result struct {
-	Failed map[string][]string // lane -> things that failed, or the lane itself when its Plan failed
+	Lanes  []string
+	Failed map[string][]Failure // lane -> its failures; the lane itself is the thing when its Plan failed
+}
+
+// A Failure is one thing a tick could not make true, the step it failed at, and why.
+type Failure struct {
+	Thing string `json:"thing"`
+	// Step is where it failed: plan (the lane refused, and changed nothing), fix (the change could not be made, and the
+	// thing is as it was), healthy (it was made, did not take, and was rolled back), or rollback (it did not take, and
+	// could not be put back either: the thing may be neither)
+	Step   string `json:"step"`
+	Reason string `json:"reason"`
 }
 
 // OK is whether every lane ran and every change held.
 func (r Result) OK() bool { return len(r.Failed) == 0 }
 
+// Things are the things a lane failed at, in the order it met them.
+func (r Result) Things(lane string) []string {
+	var out []string
+	for _, f := range r.Failed[lane] {
+		out = append(out, f.Thing)
+	}
+	return out
+}
+
 // Run takes each lane through one tick, in order, and keeps rec up to date: what each lane owns after it.
 func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writer) Result {
-	res := Result{Failed: map[string][]string{}}
+	res := Result{Failed: map[string][]Failure{}}
 	for _, lane := range lanes {
 		name := lane.Name()
+		res.Lanes = append(res.Lanes, name)
 		prev := rec.Owned(name)
 		changes, want, err := lane.Plan(ctx, src, prev)
 		if err != nil {
 			fmt.Fprintf(log, "monkeydo: %s: refused, nothing changed: %v\n", name, err)
-			res.Failed[name] = append(res.Failed[name], name)
+			res.Failed[name] = append(res.Failed[name], Failure{Thing: name, Step: "plan", Reason: err.Error()})
 			continue
 		}
 		owned := set(want)
 		was := set(prev)
 		for _, c := range changes {
-			if err := apply(ctx, name, c, log); err != nil {
-				res.Failed[name] = append(res.Failed[name], c.Thing())
+			if f := apply(ctx, name, c, log); f != nil {
+				res.Failed[name] = append(res.Failed[name], *f)
 				// the thing stays as it was, so its ownership does too
 				if was[c.Thing()] {
 					owned[c.Thing()] = true
@@ -85,26 +107,31 @@ func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writ
 	return res
 }
 
-// apply takes one change through fix and health, and puts it back when health fails.
-func apply(ctx context.Context, lane string, c Change, log io.Writer) error {
+// apply takes one change through fix and health, and puts it back when health fails. It returns the failure, or nil
+// when the change holds.
+func apply(ctx context.Context, lane string, c Change, log io.Writer) *Failure {
 	undo, err := c.Fix(ctx)
 	if err != nil {
 		fmt.Fprintf(log, "monkeydo: %s: %s: could not change it, left as it was: %v\n", lane, c.Thing(), err)
+		f := &Failure{Thing: c.Thing(), Step: "fix", Reason: err.Error()}
 		if undo != nil {
 			if uerr := undo(ctx); uerr != nil {
 				fmt.Fprintf(log, "monkeydo: %s: %s: COULD NOT ROLL BACK: %v\n", lane, c.Thing(), uerr)
+				f.Step, f.Reason = "rollback", fmt.Sprintf("%v; then could not put it back: %v", err, uerr)
 			}
 		}
-		return err
+		return f
 	}
 	if err := c.Healthy(ctx); err != nil {
 		fmt.Fprintf(log, "monkeydo: %s: %s: unhealthy, rolling back: %v\n", lane, c.Thing(), err)
+		f := &Failure{Thing: c.Thing(), Step: "healthy", Reason: err.Error()}
 		if uerr := undo(ctx); uerr != nil {
 			fmt.Fprintf(log, "monkeydo: %s: %s: COULD NOT ROLL BACK: %v\n", lane, c.Thing(), uerr)
+			f.Step, f.Reason = "rollback", fmt.Sprintf("%v; then could not put it back: %v", err, uerr)
 		} else {
 			fmt.Fprintf(log, "monkeydo: %s: %s: rolled back\n", lane, c.Thing())
 		}
-		return err
+		return f
 	}
 	fmt.Fprintf(log, "monkeydo: %s: %s: ok\n", lane, c.Thing())
 	return nil
