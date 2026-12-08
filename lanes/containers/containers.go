@@ -190,8 +190,8 @@ func base(file string) string {
 // dropIn is whether a path is a drop-in, not a Quadlet file.
 func dropIn(file string) bool { return strings.Contains(file, "/") }
 
-// unit is the systemd unit a Quadlet file makes, or the unit of the file a drop-in is for.
-func unit(file string) string {
+// Unit is the systemd unit a Quadlet file makes, or the unit of the file a drop-in is for.
+func Unit(file string) string {
 	file = base(file)
 	ext := filepath.Ext(file)
 	return strings.TrimSuffix(file, ext) + kinds[ext] + ".service"
@@ -223,7 +223,7 @@ func Units(want map[string][]byte) int {
 	units := map[string]bool{}
 	for name := range want {
 		if !data(name) {
-			units[unit(name)] = true
+			units[Unit(name)] = true
 		}
 	}
 	return len(units)
@@ -329,7 +329,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 		}
 		if uses(want[name], moved) {
 			changes = append(changes, &restart{sc: sc, w: l.Window, file: name})
-		} else if l.neverStarted(ctx, sc, unit(name)) {
+		} else if l.neverStarted(ctx, sc, Unit(name)) {
 			changes = append(changes, &start{sc: sc, file: name})
 		}
 	}
@@ -476,7 +476,7 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 	if err != nil {
 		return nil, err
 	}
-	u := unit(c.file)
+	u := Unit(c.file)
 	undo := func(ctx context.Context) error {
 		if had {
 			if err := c.sc.write(ctx, c.file, before); err != nil {
@@ -533,7 +533,7 @@ func (c *change) Healthy(ctx context.Context) error {
 	if !c.restartsUnit() {
 		return nil
 	}
-	return settle(ctx, c.sc.ctl(), unit(c.file), c.w)
+	return settle(ctx, c.sc.ctl(), Unit(c.file), c.w)
 }
 
 func settle(ctx context.Context, ctl units.Ctl, u string, w units.Window) error {
@@ -557,7 +557,7 @@ func (r *restart) Fix(context.Context) (engine.Undo, error) {
 	return func(context.Context) error { return nil }, nil
 }
 func (r *restart) Healthy(ctx context.Context) error {
-	return settle(ctx, r.sc.ctl(), unit(r.file), r.w)
+	return settle(ctx, r.sc.ctl(), Unit(r.file), r.w)
 }
 
 // start starts a container's unit that is loaded and has never been active since boot: one whose start an earlier tick
@@ -570,7 +570,7 @@ type start struct {
 func (s *start) Thing() string { return s.sc.path(s.file) }
 func (s *start) Owned() bool   { return true }
 func (s *start) Fix(ctx context.Context) (engine.Undo, error) {
-	_, err := s.sc.ctl()(ctx, "start", "--no-block", unit(s.file))
+	_, err := s.sc.ctl()(ctx, "start", "--no-block", Unit(s.file))
 	return func(context.Context) error { return nil }, err
 }
 func (s *start) Healthy(context.Context) error { return nil }

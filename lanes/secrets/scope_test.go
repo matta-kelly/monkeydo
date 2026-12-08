@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/matta-kelly/monkeydo/node"
 )
 
 // pods makes the world's node know accounts, each with a home at /home/<name> and uid 1001, a rootless podman of its
@@ -29,7 +31,7 @@ func (w *world) pods(names ...string) *pods {
 		switch {
 		case f[0] == "getent" && f[1] == "passwd":
 			if _, ok := p.secrets[f[2]]; !ok {
-				return "", errors.New("exit status 2"), true
+				return "", &node.Exit{Code: 2}, true // getent's "no such key"
 			}
 			return f[2] + ":x:1001:1001::/home/" + f[2] + ":/bin/bash", nil, true
 		case f[0] == "runuser" && f[4] == "env" && f[6] == "podman":

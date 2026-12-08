@@ -124,15 +124,14 @@ func (l Lane) where(ctx context.Context, path string) (t target, full string, ok
 	if err != nil || t.account == "" {
 		return t, path, err == nil, err
 	}
-	out, err := l.Node.Run(ctx, "getent", "passwd", t.account)
-	if err != nil {
+	acct, err := node.LookupAccount(ctx, l.Node, t.account)
+	if errors.Is(err, node.ErrNoAccount) {
 		return t, "", false, nil
 	}
-	fields := strings.Split(strings.TrimSpace(out), ":")
-	if len(fields) < 6 || fields[5] == "" {
-		return t, "", false, fmt.Errorf("%s has no home in its passwd line", t.account)
+	if err != nil {
+		return t, "", false, err
 	}
-	return t, filepath.Join(fields[5], t.rel), true, nil
+	return t, filepath.Join(acct.Home, t.rel), true, nil
 }
 
 // exact is whether the file on the node is value: its content, and for root's file, mode 0600. An account's file is
@@ -155,10 +154,11 @@ func (l Lane) readFile(ctx context.Context, t target, full string) ([]byte, bool
 		f, ok, err := node.Read(l.Node, full)
 		return f.Data, ok, err
 	}
-	if _, err := l.Node.Run(ctx, "runuser", "-u", t.account, "--", "test", "-f", full); err != nil {
+	as := node.Account{Name: t.account}
+	if _, err := as.As(ctx, l.Node, node.Cmd{Name: "test", Args: []string{"-f", full}}); err != nil {
 		return nil, false, nil
 	}
-	out, err := l.Node.RunCmd(ctx, node.Cmd{Name: "runuser", Args: []string{"-u", t.account, "--", "cat", full}, Quiet: true, Raw: true})
+	out, err := as.As(ctx, l.Node, node.Cmd{Name: "cat", Args: []string{full}, Quiet: true, Raw: true})
 	if err != nil {
 		return nil, false, err
 	}
@@ -170,7 +170,7 @@ func (l Lane) writeFile(ctx context.Context, t target, full string, data []byte)
 		return node.Write(l.Node, full, node.File{Data: data, Mode: 0o600})
 	}
 	// umask 077: a folder it makes, and the file, are the account's alone
-	_, err := l.Node.RunCmd(ctx, node.Cmd{Name: "runuser", Args: []string{"-u", t.account, "--", "sh", "-c",
+	_, err := node.Account{Name: t.account}.As(ctx, l.Node, node.Cmd{Name: "sh", Args: []string{"-c",
 		`umask 077 && mkdir -p "$(dirname "$1")" && cat >"$1.monkeydo" && chmod 600 "$1.monkeydo" && mv -f "$1.monkeydo" "$1"`, "sh", full},
 		Stdin: data, Quiet: true})
 	return err
@@ -180,7 +180,7 @@ func (l Lane) removeFile(ctx context.Context, t target, full string) error {
 	if t.account == "" {
 		return node.Remove(l.Node, full)
 	}
-	_, err := l.Node.Run(ctx, "runuser", "-u", t.account, "--", "rm", "-f", full)
+	_, err := node.Account{Name: t.account}.As(ctx, l.Node, node.Cmd{Name: "rm", Args: []string{"-f", full}})
 	return err
 }
 

@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,8 +23,7 @@ import (
 type pod struct {
 	l       Lane
 	account string // "" for root's
-	uid     string
-	home    string
+	acct    node.Account
 }
 
 func (l Lane) root() pod { return pod{l: l} }
@@ -31,29 +31,22 @@ func (l Lane) root() pod { return pod{l: l} }
 // in is account's podman. ok false: the account is not on the node yet, and a later tick, after the accounts lane, loads
 // its secrets.
 func (l Lane) in(ctx context.Context, account string) (pod, bool, error) {
-	out, err := l.Node.Run(ctx, "getent", "passwd", account)
-	if err != nil {
+	acct, err := node.LookupAccount(ctx, l.Node, account)
+	if errors.Is(err, node.ErrNoAccount) {
 		return pod{}, false, nil
 	}
-	f := strings.Split(strings.TrimSpace(out), ":")
-	if len(f) < 6 || f[2] == "" || f[5] == "" {
-		return pod{}, false, fmt.Errorf("%s has no uid or home in its passwd line", account)
+	if err != nil {
+		return pod{}, false, err
 	}
-	return pod{l: l, account: account, uid: f[2], home: f[5]}, true, nil
+	return pod{l: l, account: account, acct: acct}, true, nil
 }
 
-// run runs c in this podman's scope: for an account's, as the account, and podman with the account's runtime folder.
+// run runs c in this podman's scope: for an account's, as the account.
 func (p pod) run(ctx context.Context, c node.Cmd) (string, error) {
 	if p.account == "" {
 		return p.l.Node.RunCmd(ctx, c)
 	}
-	args := []string{"-u", p.account, "--"}
-	if c.Name == "podman" {
-		args = append(args, "env", "XDG_RUNTIME_DIR=/run/user/"+p.uid)
-	}
-	c.Args = append(append(args, c.Name), c.Args...)
-	c.Name = "runuser"
-	return p.l.Node.RunCmd(ctx, c)
+	return p.acct.As(ctx, p.l.Node, c)
 }
 
 func (p pod) ctl() units.Ctl {
@@ -128,7 +121,7 @@ func (p pod) dir() string {
 	if p.account == "" {
 		return p.l.Node.Path(p.l.Quadlets)
 	}
-	return filepath.Join(p.home, ".config", "containers", "systemd")
+	return filepath.Join(p.acct.Home, ".config", "containers", "systemd")
 }
 
 // read is a file of this podman's Quadlet folder, read as its owner; nil when it cannot be read. A path that leaves the

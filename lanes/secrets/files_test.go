@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/matta-kelly/monkeydo/engine"
+	"github.com/matta-kelly/monkeydo/node"
 )
 
 // accounts makes the world's node know accounts, each with a home at /home/<name>, and answer runuser as that account
@@ -25,7 +26,7 @@ func (w *world) accounts(names ...string) map[string]string {
 		switch {
 		case f[0] == "getent" && f[1] == "passwd":
 			if !known[f[2]] {
-				return "", errors.New("exit status 2"), true
+				return "", &node.Exit{Code: 2}, true // getent's "no such key"
 			}
 			return f[2] + ":x:1001:1001::/home/" + f[2] + ":/bin/bash", nil, true
 		case f[0] == "runuser":

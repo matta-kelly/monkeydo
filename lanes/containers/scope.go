@@ -30,18 +30,14 @@ func (l Lane) scope(ctx context.Context) (scope, error) {
 	if l.Account == "" {
 		return system{n: l.Node, dir: l.Target}, nil
 	}
-	line, err := passwd(ctx, l.Node, l.Account)
-	if errors.Is(err, errNoAccount) {
+	acct, err := node.LookupAccount(ctx, l.Node, l.Account)
+	if errors.Is(err, node.ErrNoAccount) {
 		return nil, nil // the account is not on the node yet: a later tick applies it
 	}
 	if err != nil {
 		return nil, err // the node's passwd could not be read: never taken for an account that is not there
 	}
-	fields := strings.Split(line, ":")
-	if len(fields) < 6 || fields[5] == "" {
-		return nil, fmt.Errorf("%s has no home in its passwd line", l.Account)
-	}
-	return account{n: l.Node, name: l.Account, dir: filepath.Join(fields[5], ".config", "containers", "systemd")}, nil
+	return account{n: l.Node, acct: acct, dir: filepath.Join(acct.Home, ".config", "containers", "systemd")}, nil
 }
 
 // system is /etc/containers/systemd: root's own folder, read and written by root.
@@ -130,15 +126,15 @@ func (s system) remove(_ context.Context, file string) error {
 // bytes on stdin: root never follows a path the account controls.
 type account struct {
 	n    node.Node
-	name string
+	acct node.Account
 	dir  string
 }
 
 func (a account) path(file string) string { return filepath.Join(a.dir, file) }
-func (a account) ctl() units.Ctl          { return units.Account(a.n, a.name) }
+func (a account) ctl() units.Ctl          { return units.Account(a.n, a.acct.Name) }
 
 func (a account) as(ctx context.Context, stdin []byte, args ...string) (string, error) {
-	return a.n.RunCmd(ctx, node.Cmd{Name: "runuser", Args: append([]string{"-u", a.name, "--"}, args...), Stdin: stdin})
+	return a.acct.As(ctx, a.n, node.Cmd{Name: args[0], Args: args[1:], Stdin: stdin})
 }
 
 func (a account) list(ctx context.Context) ([]string, error) {
@@ -202,7 +198,7 @@ func (a account) read(ctx context.Context, file string) ([]byte, bool, error) {
 	if _, err := a.as(ctx, nil, "test", "-f", a.path(file)); err != nil {
 		return nil, false, nil
 	}
-	out, err := a.n.RunCmd(ctx, node.Cmd{Name: "runuser", Args: []string{"-u", a.name, "--", "cat", a.path(file)}, Raw: true})
+	out, err := a.acct.As(ctx, a.n, node.Cmd{Name: "cat", Args: []string{a.path(file)}, Raw: true})
 	if err != nil {
 		return nil, false, err
 	}
@@ -233,38 +229,4 @@ func (a account) remove(ctx context.Context, file string) error {
 	}
 	_, err := a.as(ctx, nil, "rmdir", dir)
 	return err
-}
-
-// errNoAccount is a name the node's passwd does not have: not an account on the node yet. Any other error from passwd is
-// a passwd that could not be read, which is a fault the caller must raise, never take for an account that is not there.
-var errNoAccount = errors.New("no such account")
-
-// passwd is a name's line in the node's passwd. A node read through a root has its own passwd there, and none is a node
-// with no accounts; a node that is the machine itself, or a fake of one, answers getent.
-func passwd(ctx context.Context, n node.Node, name string) (string, error) {
-	if r, ok := n.(node.Real); ok && r.Root != "" && r.Root != "/" {
-		data, err := os.ReadFile(filepath.Join(r.Root, "etc", "passwd"))
-		if errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("%s: %w", name, errNoAccount)
-		}
-		if err != nil {
-			return "", err
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if f := strings.Split(line, ":"); len(f) >= 6 && f[0] == name {
-				return line, nil
-			}
-		}
-		return "", fmt.Errorf("%s is not in the node's passwd: %w", name, errNoAccount)
-	}
-	out, err := n.Run(ctx, "getent", "passwd", name)
-	// getent exits 2 for a name it has no line for, and 1 for a database it could not read: only the first is no account
-	var exit *node.Exit
-	if errors.As(err, &exit) && exit.Code == 2 {
-		return "", fmt.Errorf("%s: %w", name, errNoAccount)
-	}
-	if err != nil {
-		return "", err
-	}
-	return out, nil
 }
