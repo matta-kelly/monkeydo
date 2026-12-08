@@ -64,9 +64,11 @@ func passwd(ctx context.Context, n Node, name string) (string, error) {
 	return out, nil
 }
 
-// As runs c as the account, by runuser. podman runs with the account's runtime folder, the one its systemd and its
-// rootless podman share, which runuser does not set.
+// As runs c as the account, by runuser, from /. podman runs with the account's runtime folder, the one its systemd and
+// its rootless podman share, which runuser does not set. runuser keeps the caller's folder, which the account may not
+// enter (a caller through sudo is in its own home), so it runs from /, as a tick does.
 func (a Account) As(ctx context.Context, n Node, c Cmd) (string, error) {
+	c.Dir = "/"
 	args := []string{"-u", a.Name, "--"}
 	if c.Name == "podman" {
 		args = append(args, "env", "XDG_RUNTIME_DIR=/run/user/"+a.UID)

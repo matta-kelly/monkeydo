@@ -20,6 +20,7 @@ type Fake struct {
 
 	mu    sync.Mutex
 	calls []string
+	dirs  []string
 }
 
 func (f *Fake) Path(p string) string { return filepath.Join(f.Root, p) }
@@ -33,6 +34,7 @@ func (f *Fake) RunCmd(_ context.Context, c Cmd) (string, error) {
 	line := c.line()
 	f.mu.Lock()
 	f.calls = append(f.calls, line)
+	f.dirs = append(f.dirs, c.Dir)
 	f.mu.Unlock()
 	if f.Do != nil {
 		if out, err, ok := f.Do(line, c.Stdin); ok {
@@ -54,4 +56,11 @@ func (f *Fake) Calls() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.calls...)
+}
+
+// Dirs is the folder each command ran in, in order, as Calls: "" for the caller's own.
+func (f *Fake) Dirs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.dirs...)
 }

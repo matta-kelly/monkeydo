@@ -38,6 +38,7 @@ type Cmd struct {
 	// StderrOnly drops stdout: a command that prints a lot there and its diagnostics on stderr would otherwise have the two
 	// spliced into one another
 	StderrOnly bool
+	Dir        string // the folder it runs in; "" is the caller's own
 }
 
 func (c Cmd) line() string { return strings.Join(append([]string{c.Name}, c.Args...), " ") }
@@ -63,6 +64,7 @@ func (r Real) RunCmd(ctx context.Context, c Cmd) (string, error) {
 	defer cancel()
 	var out bytes.Buffer
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
+	cmd.Dir = c.Dir
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if c.StderrOnly {
 		cmd.Stdout = io.Discard

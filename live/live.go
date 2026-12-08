@@ -178,12 +178,14 @@ func (l Live) units(ctx context.Context, scope string) ([]Unit, error) {
 			add(containers.Unit(file), file, false, true, nil)
 		}
 	}
+	listed := map[string]bool{}
 	if scope == Root {
-		listed, err := unitlane.Read(l.Src)
+		names, err := unitlane.Read(l.Src)
 		if err != nil {
 			return nil, err
 		}
-		for _, u := range listed {
+		for _, u := range names {
+			listed[u] = true
 			add(u, "", true, false, nil)
 		}
 		for _, u := range rec.Owned("units") {
@@ -201,6 +203,11 @@ func (l Live) units(ctx context.Context, scope string) ([]Unit, error) {
 		u := byName[n]
 		if err := l.show(ctx, scope, u); err != nil {
 			return nil, err
+		}
+		// a unit the units lane lists comes from a package or the files lane: it is installed when systemd has it, and
+		// the lane records only the units it started itself
+		if listed[n] && u.Load == "loaded" {
+			u.Installed = true
 		}
 		out = append(out, *u)
 	}
@@ -569,7 +576,7 @@ func journalLine(e map[string]json.RawMessage) Line {
 		}
 		return ""
 	}
-	l := Line{Source: str("SYSLOG_IDENTIFIER"), Message: str("MESSAGE")}
+	l := Line{Source: str("SYSLOG_IDENTIFIER"), Message: strings.TrimRight(str("MESSAGE"), "\n")}
 	var us int64
 	if _, err := fmt.Sscan(str("__REALTIME_TIMESTAMP"), &us); err == nil && us > 0 {
 		l.Time = time.UnixMicro(us).Format(time.RFC3339)

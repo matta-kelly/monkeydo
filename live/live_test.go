@@ -27,11 +27,12 @@ type world struct {
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	w := &world{t: t, n: &node.Fake{Root: t.TempDir(), Answers: map[string]string{}, Fails: map[string]string{}}, state: map[string]string{
-		"web.service": "active", "a.timer": "active", "dazoo-sync.service": "failed", "app.service": "inactive",
+		"web.service": "active", "a.timer": "active", "oomd.service": "active", "dazoo-sync.service": "failed", "app.service": "inactive",
 	}}
 	w.file(SyncEnv, "DAZOO_REPO=ssh://x/dazoo.git\nDAZOO_NODE=mutable/n\n")
 	w.file(Checkout+"/nodes/mutable/n/web.container", "[Container]\nImage=x\n")
-	w.file(Checkout+"/nodes/mutable/n/units", "a.timer\n")
+	// oomd.service runs from its package, so the units lane started it never and does not record it
+	w.file(Checkout+"/nodes/mutable/n/units", "a.timer\noomd.service\n")
 	w.file(Checkout+"/nodes/mutable/n/users/loke/app.container", "[Container]\nImage=y\n")
 	rec, err := engine.LoadRecord(w.n.Path(State + "/record.json"))
 	if err != nil {
@@ -139,7 +140,7 @@ func TestStatusCountsEachScopeAndNamesTheLanesTheLastTickFailed(t *testing.T) {
 		t.Fatalf("status %+v, tick %+v", s, s.Tick)
 	}
 	want := []ScopeCounts{
-		{Scope: "root", Units: 3, Active: 2, Failed: 1}, // web.service, a.timer, and dazoo-sync.service
+		{Scope: "root", Units: 4, Active: 3, Failed: 1}, // web.service, a.timer, oomd.service and dazoo-sync.service
 		{Scope: "loke", Units: 1, NotInstalled: 1},
 	}
 	if !reflect.DeepEqual(s.Scopes, want) {
@@ -197,6 +198,9 @@ func TestPSRunsPodmanAsTheAccountAndNamesTheUnitThatMadeEachContainer(t *testing
 			t.Fatalf("podman ran other than as the account: %s", c)
 		}
 	}
+	if dirs := w.n.Dirs(); len(dirs) == 0 || dirs[len(dirs)-1] != "/" {
+		t.Fatalf("podman ran as the account from %q; want /, a folder any account enters", dirs)
+	}
 }
 
 func TestAnAccountUnitsLogIsItsOwnLinesAndSystemdsAboutIt(t *testing.T) {
@@ -249,5 +253,25 @@ func TestSinceIsATimeOrADurationBackAndNothingElse(t *testing.T) {
 		if _, err := Since(v, now); err == nil {
 			t.Fatalf("Since(%q) was taken", v)
 		}
+	}
+}
+
+func TestAUnitTheUnitsLaneListsIsInstalledWhenSystemdHasItThoughTheLaneNeverStartedIt(t *testing.T) {
+	w := newWorld(t)
+	s, err := w.live.ScopeStatus(context.Background(), "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range s.Units {
+		if u.Unit == "oomd.service" && (!u.Declared || !u.Installed) {
+			t.Fatalf("%+v; want declared and installed", u)
+		}
+	}
+}
+
+func TestAJournalMessagesOwnNewlineIsNotKept(t *testing.T) {
+	l := journalLine(map[string]json.RawMessage{"MESSAGE": json.RawMessage(`"Started.\n"`)})
+	if l.Message != "Started." {
+		t.Fatalf("%q", l.Message)
 	}
 }
