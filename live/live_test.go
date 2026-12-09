@@ -46,7 +46,8 @@ func newWorld(t *testing.T) *world {
 	}
 	tick := engine.Result{Lanes: []string{"files", "containers", "containers@loke", "units"}, Failed: map[string][]engine.Failure{
 		"containers@loke": {{Thing: "/home/loke/.config/containers/systemd/app.container", Step: "healthy", Reason: "app.service failed"}},
-	}}.Tick(time.Date(2026, 12, 8, 14, 6, 16, 0, time.UTC), "0.11.0", "5224a70")
+	}, Releases: []engine.ReleaseStatus{{App: "landl-db", Build: "sha-81cb33b", Digest: "sha256:aa", Revision: "81cb33b0c2", Source: "https://github.com/matta-kelly/landl-db", Changed: true}},
+	}.Tick(time.Date(2026, 12, 8, 14, 6, 16, 0, time.UTC), "0.11.0", "5224a70")
 	if err := engine.SaveTick(w.n.Path(State+"/tick.json"), tick); err != nil {
 		t.Fatal(err)
 	}
@@ -138,6 +139,13 @@ func TestStatusCountsEachScopeAndNamesTheLanesTheLastTickFailed(t *testing.T) {
 	}
 	if s.Node != "mutable/n" || s.Sync.Active != "failed" || s.Tick == nil || s.Tick.Rev != "5224a70" || s.Tick.OK || !reflect.DeepEqual(s.Tick.FailedLanes, []string{"containers@loke"}) {
 		t.Fatalf("status %+v, tick %+v", s, s.Tick)
+	}
+	// the release the last tick held, with the commit it was built from, in the data and in the text
+	if len(s.Tick.Releases) != 1 || s.Tick.Releases[0].Revision != "81cb33b0c2" || !s.Tick.Releases[0].Changed {
+		t.Fatalf("releases %+v", s.Tick.Releases)
+	}
+	if text := Text(s); !strings.Contains(text, "release landl-db sha-81cb33b\tsha256:aa\trevision 81cb33b0c2\tsource https://github.com/matta-kelly/landl-db\tchanged true") {
+		t.Fatalf("text:\n%s", text)
 	}
 	want := []ScopeCounts{
 		{Scope: "root", Units: 4, Active: 3, Failed: 1}, // web.service, a.timer, oomd.service and dazoo-sync.service

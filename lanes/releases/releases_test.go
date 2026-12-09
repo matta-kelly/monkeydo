@@ -116,16 +116,28 @@ func (wb *web) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 
 // artifact publishes layers (title -> body) as an artifact at repo, and returns its reference and manifest digest.
 func (wb *web) artifact(repo string, layers map[string][]byte) (string, string) {
+	return wb.annotated(repo, layers, "")
+}
+
+// annotated is artifact with the manifest's own annotations (a JSON object), as crate ships them.
+func (wb *web) annotated(repo string, layers map[string][]byte, annotations string) (string, string) {
 	var ls []string
 	for title, body := range layers {
 		d := digest(body)
 		wb.blobs[d] = body
 		ls = append(ls, `{"mediaType":"application/x-tar","digest":"`+d+`","size":`+strconv.Itoa(len(body))+`,"annotations":{"org.opencontainers.image.title":"`+title+`"}}`)
 	}
-	m := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","artifactType":"application/vnd.dazoo.quadlets","layers":[` + strings.Join(ls, ",") + `]}`)
+	m := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","artifactType":"application/vnd.dazoo.quadlets","layers":[` + strings.Join(ls, ",") + `]` + annotationsField(annotations) + `}`)
 	d := digest(m)
 	wb.manifests[repo+"@"+d] = m
 	return strings.TrimPrefix(wb.srv.URL, "https://") + "/" + repo, d
+}
+
+func annotationsField(a string) string {
+	if a == "" {
+		return ""
+	}
+	return `,"annotations":` + a
 }
 
 type world struct {
@@ -395,4 +407,55 @@ func TestABadListIsRefusedWhole(t *testing.T) {
 			t.Fatalf("%q: ok %v, calls %v", bad, res.OK(), w.node.Calls())
 		}
 	}
+}
+
+const crateAnnotations = `{"org.opencontainers.image.revision":"81cb33b0c2","org.opencontainers.image.source":"https://github.com/matta-kelly/landl-db","org.opencontainers.image.created":"2026-12-08T10:00:00Z"}`
+
+func (w *world) provenanceList(build string) {
+	ref, dg := w.web.annotated("matta-kelly/landl-db-deploy", map[string][]byte{
+		"quadlets.tar": archive(w.t, false, map[string]string{"a.container": "[Container]\nImage=" + build + "\n"}),
+	}, crateAnnotations)
+	w.list("landl-db " + build + " " + ref + " " + dg + "\n")
+}
+
+func TestTheTicksReleasesNameTheSourceCommitOfEachArtifactAndWhetherTheTickChangedIt(t *testing.T) {
+	w := newWorld(t)
+	w.provenanceList("sha-81cb33b")
+
+	res := w.tick()
+	if len(res.Releases) != 1 {
+		t.Fatalf("releases %+v; log:\n%s", res.Releases, w.log.String())
+	}
+	_, dg, _ := strings.Cut(strings.TrimSpace(mustRead(t, filepath.Join(w.checkout, "nodes/mutable/n/releases"))), "sha256:")
+	want := engine.ReleaseStatus{App: "landl-db", Build: "sha-81cb33b", Digest: "sha256:" + strings.Fields(dg)[0],
+		Revision: "81cb33b0c2", Source: "https://github.com/matta-kelly/landl-db", Changed: true}
+	if got := res.Releases[0]; got != want {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+
+	// a held release keeps its provenance, from the node, with no registry call, and is no change
+	pulls := w.web.pulls
+	res = w.tick()
+	want.Changed = false
+	if len(res.Releases) != 1 || res.Releases[0] != want || w.web.pulls != pulls {
+		t.Fatalf("held: %+v, pulls %d -> %d", res.Releases, pulls, w.web.pulls)
+	}
+}
+
+func TestATarballOrAnArtifactWithNoAnnotationsReportsNoRevision(t *testing.T) {
+	w := newWorld(t)
+	w.list(w.crate("v3.4.0"))
+	res := w.tick()
+	if len(res.Releases) != 1 || res.Releases[0].App != "crate" || res.Releases[0].Build != "v3.4.0" || res.Releases[0].Revision != "" || res.Releases[0].Source != "" || !res.Releases[0].Changed {
+		t.Fatalf("releases %+v", res.Releases)
+	}
+}
+
+func mustRead(t *testing.T, p string) string {
+	t.Helper()
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }

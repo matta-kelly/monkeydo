@@ -120,7 +120,8 @@ func (l Lane) fetchTarball(ctx context.Context, r Release, got string) error {
 }
 
 type manifest struct {
-	Layers []struct {
+	Annotations map[string]string `json:"annotations"`
+	Layers      []struct {
 		Digest      string            `json:"digest"`
 		Annotations map[string]string `json:"annotations"`
 	} `json:"layers"`
@@ -128,9 +129,17 @@ type manifest struct {
 
 var safeTitle = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
+// Provenance is where a release's artifact says it was built from: the manifest's annotations
+// org.opencontainers.image.revision and org.opencontainers.image.source. The manifest is proved by its digest, so
+// these are the pinned artifact's own.
+type Provenance struct {
+	Revision string `json:"revision,omitempty"`
+	Source   string `json:"source,omitempty"`
+}
+
 // fetchArtifact puts each layer of the artifact in got, named by its title, the manifest and each layer proved by its
-// digest.
-func (l Lane) fetchArtifact(ctx context.Context, r Release, got string) error {
+// digest. It returns the provenance its manifest carries.
+func (l Lane) fetchArtifact(ctx context.Context, r Release, got string) (Provenance, error) {
 	host, repo, _ := strings.Cut(r.Source, "/")
 	base := l.scheme() + "://" + host + "/v2/" + repo
 	mpath := filepath.Join(got, ".manifest")
@@ -139,31 +148,31 @@ func (l Lane) fetchArtifact(ctx context.Context, r Release, got string) error {
 	sum, err := l.get(ctx, r.Digest, base+"/manifests/"+r.Digest, mpath, token, accept...)
 	if ch, ok := err.(errUnauthorized); ok {
 		if token, err = l.token(ctx, host, ch.challenge); err != nil {
-			return err
+			return Provenance{}, err
 		}
 		sum, err = l.download(ctx, base+"/manifests/"+r.Digest, mpath, token, accept...)
 	}
 	if err != nil {
-		return err
+		return Provenance{}, err
 	}
 	if sum != r.Digest {
-		return fmt.Errorf("%s: its manifest does not match its pinned digest (got %s)", r.Source, sum)
+		return Provenance{}, fmt.Errorf("%s: its manifest does not match its pinned digest (got %s)", r.Source, sum)
 	}
 	data, err := os.ReadFile(mpath)
 	if err != nil {
-		return err
+		return Provenance{}, err
 	}
 	os.Remove(mpath)
 	var m manifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return fmt.Errorf("%s: its manifest: %v", r.Source, err)
+		return Provenance{}, fmt.Errorf("%s: its manifest: %v", r.Source, err)
 	}
 	if len(m.Layers) == 0 {
-		return fmt.Errorf("%s holds no layer", r.Source)
+		return Provenance{}, fmt.Errorf("%s holds no layer", r.Source)
 	}
 	for _, layer := range m.Layers {
 		if !digestRe.MatchString(layer.Digest) {
-			return fmt.Errorf("%s: a layer's digest %q is not sha256", r.Source, layer.Digest)
+			return Provenance{}, fmt.Errorf("%s: a layer's digest %q is not sha256", r.Source, layer.Digest)
 		}
 		name := layer.Annotations["org.opencontainers.image.title"]
 		if !safeTitle.MatchString(name) {
@@ -171,13 +180,13 @@ func (l Lane) fetchArtifact(ctx context.Context, r Release, got string) error {
 		}
 		sum, err := l.get(ctx, layer.Digest, base+"/blobs/"+layer.Digest, filepath.Join(got, name), token)
 		if err != nil {
-			return err
+			return Provenance{}, err
 		}
 		if sum != layer.Digest {
-			return fmt.Errorf("%s: layer %s does not match its digest", r.Source, name)
+			return Provenance{}, fmt.Errorf("%s: layer %s does not match its digest", r.Source, name)
 		}
 	}
-	return nil
+	return Provenance{Revision: m.Annotations["org.opencontainers.image.revision"], Source: m.Annotations["org.opencontainers.image.source"]}, nil
 }
 
 func (l Lane) scheme() string {

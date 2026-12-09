@@ -16,6 +16,22 @@ type Tick struct {
 	Rev     string     `json:"rev,omitempty"` // the checkout's commit, when it could be read
 	OK      bool       `json:"ok"`
 	Lanes   []TickLane `json:"lanes"`
+	// Releases are the releases the node holds after the tick, each with the source commit its artifact names, so one
+	// change is traced from the push to what runs.
+	Releases []ReleaseStatus `json:"releases,omitempty"`
+}
+
+// ReleaseStatus is one release the node holds: its app and build as git names them, the digest it was installed from,
+// the source commit and repository its artifact carries (OCI annotations org.opencontainers.image.revision and
+// .source; empty for a tarball, or for a version installed before monkeydo kept them), and whether this tick changed
+// it.
+type ReleaseStatus struct {
+	App      string `json:"app"`
+	Build    string `json:"build"`
+	Digest   string `json:"digest"`
+	Revision string `json:"revision,omitempty"`
+	Source   string `json:"source,omitempty"`
+	Changed  bool   `json:"changed"`
 }
 
 // TickLane is one lane's outcome in a tick.
@@ -27,7 +43,7 @@ type TickLane struct {
 
 // Tick is the result as the status a tick leaves.
 func (r Result) Tick(at time.Time, version, rev string) Tick {
-	t := Tick{At: at, Version: version, Rev: rev, OK: r.OK(), Lanes: []TickLane{}}
+	t := Tick{At: at, Version: version, Rev: rev, OK: r.OK(), Lanes: []TickLane{}, Releases: r.Releases}
 	for _, lane := range r.Lanes {
 		t.Lanes = append(t.Lanes, TickLane{Lane: lane, OK: len(r.Failed[lane]) == 0, Failed: r.Failed[lane]})
 	}

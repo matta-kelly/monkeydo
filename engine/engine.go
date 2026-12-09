@@ -41,11 +41,19 @@ type Lane interface {
 	Plan(ctx context.Context, src Source, owned []string) (changes []Change, want []string, err error)
 }
 
+// A ReleaseReporter is a lane that says what releases the node holds after the tick. changed holds the things the
+// tick changed and that held.
+type ReleaseReporter interface {
+	Releases(src Source, changed map[string]bool) []ReleaseStatus
+}
+
 // Result is what a tick did: the lanes it ran, in order, and each lane's failures. An empty Failed is a node true to
 // git.
 type Result struct {
 	Lanes  []string
 	Failed map[string][]Failure // lane -> its failures; the lane itself is the thing when its Plan failed
+	// Releases are the releases the node holds, from the lane that reports them
+	Releases []ReleaseStatus
 }
 
 // A Failure is one thing a tick could not make true, the step it failed at, and why.
@@ -85,6 +93,7 @@ func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writ
 		}
 		owned := set(want)
 		was := set(prev)
+		changed := map[string]bool{}
 		for _, c := range changes {
 			if f := apply(ctx, name, c, log); f != nil {
 				res.Failed[name] = append(res.Failed[name], *f)
@@ -98,11 +107,15 @@ func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writ
 			}
 			if c.Owned() {
 				owned[c.Thing()] = true
+				changed[c.Thing()] = true
 			} else {
 				delete(owned, c.Thing())
 			}
 		}
 		rec.Set(name, keys(owned))
+		if rr, ok := lane.(ReleaseReporter); ok {
+			res.Releases = append(res.Releases, rr.Releases(src, changed)...)
+		}
 	}
 	return res
 }

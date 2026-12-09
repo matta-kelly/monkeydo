@@ -296,6 +296,8 @@ type TickSummary struct {
 	Rev         string   `json:"rev,omitempty"`
 	OK          bool     `json:"ok"`
 	FailedLanes []string `json:"failed_lanes"`
+	// Releases are what the node held after that tick, each with the source commit it was built from
+	Releases []engine.ReleaseStatus `json:"releases"`
 }
 
 // ScopeCounts are a scope's units, counted.
@@ -318,7 +320,10 @@ func (l Live) Status(ctx context.Context, version string) (NodeStatus, error) {
 		return s, err
 	}
 	if t != nil {
-		s.Tick = &TickSummary{At: t.At.Format("2006-01-02T15:04:05Z07:00"), Version: t.Version, Rev: t.Rev, OK: t.OK, FailedLanes: []string{}}
+		s.Tick = &TickSummary{At: t.At.Format("2006-01-02T15:04:05Z07:00"), Version: t.Version, Rev: t.Rev, OK: t.OK, FailedLanes: []string{}, Releases: t.Releases}
+		if s.Tick.Releases == nil {
+			s.Tick.Releases = []engine.ReleaseStatus{}
+		}
 		for _, lane := range t.Lanes {
 			if !lane.OK {
 				s.Tick.FailedLanes = append(s.Tick.FailedLanes, lane.Lane)
@@ -643,6 +648,9 @@ func Text(v any) string {
 		fmt.Fprintf(&b, "node %s, monkeydo %s; %s is %s (%s)\n", x.Node, x.Monkeydo, x.Sync.Unit, x.Sync.Active, x.Sync.Result)
 		if x.Tick != nil {
 			fmt.Fprintf(&b, "last tick %s at %s, ok %v, failed lanes: %s\n", x.Tick.Rev, x.Tick.At, x.Tick.OK, strings.Join(x.Tick.FailedLanes, ", "))
+			for _, r := range x.Tick.Releases {
+				fmt.Fprintf(&b, "release %s %s\t%s\trevision %s\tsource %s\tchanged %v\n", r.App, r.Build, r.Digest, dash(r.Revision), dash(r.Source), r.Changed)
+			}
 		}
 		for _, s := range x.Scopes {
 			fmt.Fprintf(&b, "%s\t%d units\t%d active\t%d failed\t%d not installed\n", s.Scope, s.Units, s.Active, s.Failed, s.NotInstalled)
@@ -690,4 +698,12 @@ func Since(v string, now time.Time) (time.Time, error) {
 		return now.Add(-d), nil
 	}
 	return time.Time{}, fmt.Errorf("--since %q: an RFC 3339 time (2026-12-08T14:00:00-08:00) or a duration back from now (1h, 30m)", v)
+}
+
+// dash is v, or "-" when it is empty, so a column of text stays a column.
+func dash(v string) string {
+	if v == "" {
+		return "-"
+	}
+	return v
 }

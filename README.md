@@ -25,6 +25,12 @@ Each run leaves its status in `/var/lib/monkeydo/tick.json` (mode 0600, beside t
 and the checkout's commit, and each lane's outcome, with each failure's thing, its step (`plan`, `fix`, `healthy` or
 `rollback`) and its reason. It says why a thing is not on the node, so no reader parses the log.
 
+It also lists the releases the node holds (`releases`): each one's app, build and digest, the `revision` and `source`
+its OCI artifact names (the manifest's `org.opencontainers.image.revision` and `.source` annotations, empty for a
+tarball), and whether this tick changed it. The lane keeps the two annotations beside the installed version
+(`.monkeydo-provenance`), so a held release reports them with no registry call. `monkeydo status` shows each release,
+so a change is traced from its push to the running pod.
+
 ## Lanes
 
 | Lane | Source in the repo | What it keeps |

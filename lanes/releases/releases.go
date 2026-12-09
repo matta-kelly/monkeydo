@@ -17,6 +17,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -149,6 +150,10 @@ func Read(src engine.Source) ([]Release, error) {
 // marker is the file in a version's folder that names the digest it was installed from.
 const marker = ".monkeydo-digest"
 
+// provenanceFile is the file in a version's folder that holds the provenance its artifact named when it was installed
+// (an artifact only), so a later tick reports it with no registry call.
+const provenanceFile = ".monkeydo-provenance"
+
 func (l Lane) home(name string) string { return filepath.Join(l.Dir, name) }
 
 // installed is whether current is r's version, installed from r's digest, with its programs linked.
@@ -253,6 +258,36 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	return changes, names, nil
 }
 
+// Releases says what the node holds of each release git lists: its app and build, the digest it was installed from,
+// and the provenance kept with it. It reads the node, so a release that did not install shows what is still there, and
+// one with nothing there is left out. changed names the releases this tick changed.
+func (l Lane) Releases(src engine.Source, changed map[string]bool) []engine.ReleaseStatus {
+	l = l.paths()
+	want, err := Read(src)
+	if err != nil {
+		return nil
+	}
+	var out []engine.ReleaseStatus
+	for _, r := range want {
+		home := l.Node.Path(l.home(r.Name))
+		build, err := os.Readlink(filepath.Join(home, "current"))
+		if err != nil {
+			continue
+		}
+		got, err := os.ReadFile(filepath.Join(home, build, marker))
+		if err != nil {
+			continue
+		}
+		var prov Provenance
+		if data, err := os.ReadFile(filepath.Join(home, build, provenanceFile)); err == nil {
+			json.Unmarshal(data, &prov) // a file that does not read is no provenance
+		}
+		out = append(out, engine.ReleaseStatus{App: r.Name, Build: build, Digest: strings.TrimSpace(string(got)),
+			Revision: prov.Revision, Source: prov.Source, Changed: changed[r.Name]})
+	}
+	return out
+}
+
 type change struct {
 	l    Lane
 	r    Release
@@ -346,8 +381,9 @@ func (c *change) fetch(ctx context.Context, home, dir string) error {
 	if err := os.Mkdir(root, 0o755); err != nil {
 		return err
 	}
+	var prov Provenance
 	if c.r.artifact() {
-		err = c.l.fetchArtifact(ctx, c.r, got)
+		prov, err = c.l.fetchArtifact(ctx, c.r, got)
 	} else {
 		err = c.l.fetchTarball(ctx, c.r, got)
 	}
@@ -373,6 +409,15 @@ func (c *change) fetch(ctx context.Context, home, dir string) error {
 	}
 	if err := os.WriteFile(filepath.Join(root, marker), []byte(c.r.Digest+"\n"), 0o644); err != nil {
 		return err
+	}
+	if prov != (Provenance{}) {
+		data, err := json.Marshal(prov)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(root, provenanceFile), append(data, '\n'), 0o644); err != nil {
+			return err
+		}
 	}
 	if err := os.Chmod(root, 0o755); err != nil {
 		return err
