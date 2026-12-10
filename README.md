@@ -38,8 +38,8 @@ Quadlet that runs it, so a container that does not settle names its app (`step` 
 `commit` of the checkout it applied. A run that changes nothing writes only its total. A total that is `fail` or `error`
 names `failed_check` and a `reason` (what broke, and how to recover), and its `log_ref` is `<node>:<path>`, a file in
 `/var/lib/monkeydo/logs` that holds that run's output only, kept 30 days. The contract is dazoo's
-`nodes/immutable/zookeeper/loki/change-event.schema.json`; `testdata/change-event.schema.json` is its copy, and the tests
-hold each line to it. A machine with no journal (`--root` another folder) writes none.
+`nodes/immutable/zookeeper/loki/change-event.schema.json`, which crate gives every check at `$CRATE_CHANGE_EVENT_SCHEMA`;
+the tests hold each line to it, and fail when it is not there, so run them under crate (`crate run scripts/check.sh`). A machine with no journal (`--root` another folder) writes none.
 
 ## Lanes
 

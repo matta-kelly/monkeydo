@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/matta-kelly/monkeydo/internal/schema"
+	"github.com/matta-kelly/monkeydo/internal/contract"
 )
 
 // journal is a stand-in for journald under root: a socket that keeps each entry it is sent.
@@ -50,13 +50,9 @@ func newJournal(t *testing.T, root string) *journal {
 	return j
 }
 
-// lines are the entries the tick wrote, each one held to the contract, as the schema copy in testdata says it.
+// lines are the entries the tick wrote, each one held to the contract.
 func (j *journal) lines(t *testing.T, want int) []map[string]any {
 	t.Helper()
-	contract, err := os.ReadFile("../../testdata/change-event.schema.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var out []map[string]any
 	for len(out) < want {
 		select {
@@ -64,9 +60,7 @@ func (j *journal) lines(t *testing.T, want int) []map[string]any {
 			if e["SYSLOG_IDENTIFIER"] != "monkeydo" {
 				t.Fatalf("identifier %q", e["SYSLOG_IDENTIFIER"])
 			}
-			if err := schema.Validate(contract, []byte(e["MESSAGE"])); err != nil {
-				t.Fatalf("%s: %v", e["MESSAGE"], err)
-			}
+			contract.Check(t, []byte(e["MESSAGE"]))
 			var m map[string]any
 			json.Unmarshal([]byte(e["MESSAGE"]), &m)
 			if (m["verdict"] == "pass") != (e["PRIORITY"] == "6") {

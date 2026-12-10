@@ -8,8 +8,8 @@ import (
 )
 
 // EventsSchemaVersion is the version of the change_event contract: dazoo's nodes/immutable/zookeeper/loki/change-event.schema.json
-// (JSON Schema, version 1), which every line monkeydo writes validates against (testdata/change-event.schema.json
-// is its copy, and a test checks each line against it).
+// (JSON Schema, version 1), which every line monkeydo writes validates against (the tests check each line against the
+// schema crate gives every check: internal/contract).
 const EventsSchemaVersion = 1
 
 // Event is one change_event line: monkeydo's record of one deploy on one node, for Loki. Its fields are the contract's,

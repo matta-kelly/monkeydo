@@ -5,13 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
-	"github.com/matta-kelly/monkeydo/internal/schema"
+	"github.com/matta-kelly/monkeydo/internal/contract"
 )
 
 const testSHA = "0123456789abcdef0123456789abcdef01234567"
@@ -47,15 +46,9 @@ func eventsOf(t *testing.T, lanes ...Lane) []Event {
 	res := Run(context.Background(), Source{}, lanes, newRecord(t), &bytes.Buffer{})
 	now := time.Now()
 	evs := res.Events(TickFacts{Node: "n", Commit: testSHA, Start: now.Add(-2 * time.Second), End: now, LogRef: "n:/var/lib/monkeydo/logs/n.log"})
-	contract, err := os.ReadFile("../testdata/change-event.schema.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, e := range evs {
 		line, _ := json.Marshal(e)
-		if err := schema.Validate(contract, line); err != nil {
-			t.Fatalf("%s: %v", line, err)
-		}
+		contract.Check(t, line)
 	}
 	return evs
 }

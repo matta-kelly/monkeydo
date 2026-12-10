@@ -2,13 +2,12 @@ package releases
 
 import (
 	"encoding/json"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/matta-kelly/monkeydo/engine"
-	"github.com/matta-kelly/monkeydo/internal/schema"
+	"github.com/matta-kelly/monkeydo/internal/contract"
 )
 
 const sha = "0123456789abcdef0123456789abcdef01234567"
@@ -16,17 +15,11 @@ const sha = "0123456789abcdef0123456789abcdef01234567"
 // events are the lines the tick would write, each one held to the contract.
 func (w *world) events(res engine.Result) []engine.Event {
 	w.t.Helper()
-	contract, err := os.ReadFile("../../testdata/change-event.schema.json")
-	if err != nil {
-		w.t.Fatal(err)
-	}
 	now := time.Now()
 	evs := res.Events(engine.TickFacts{Node: "n", Commit: sha, Start: now.Add(-time.Second), End: now, LogRef: "n:/var/lib/monkeydo/logs/x.log"})
 	for _, e := range evs {
 		line, _ := json.Marshal(e)
-		if err := schema.Validate(contract, line); err != nil {
-			w.t.Fatalf("%s: %v", line, err)
-		}
+		contract.Check(w.t, line)
 	}
 	return evs
 }
