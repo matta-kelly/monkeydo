@@ -5,13 +5,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -192,28 +192,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	res := engine.Run(context.Background(), src, lanes, rec, stdout)
+	// what the engine says is shown and kept: a failed tick's output is the file its events point to
+	var output bytes.Buffer
+	start := time.Now()
+	res := engine.Run(context.Background(), src, lanes, rec, io.MultiWriter(stdout, &output))
+	end := time.Now()
 	if err := rec.Save(); err != nil {
 		fmt.Fprintf(stderr, "monkeydo: the record: %v\n", err)
 		return 2
 	}
 	// the tick's status, beside the record: what a reader learns why a thing is not on the node from
-	if err := engine.SaveTick(filepath.Join(*state, "tick.json"), res.Tick(time.Now(), version, checkoutRev(*checkout))); err != nil {
+	commit, commitErr := checkoutCommit(*checkout) // a checkout that is no git repo (a test's) has none
+	if err := engine.SaveTick(filepath.Join(*state, "tick.json"), res.Tick(end, version, shortRev(commit))); err != nil {
 		fmt.Fprintf(stderr, "monkeydo: the tick's status: %v\n", err)
 		return 2
 	}
+	// and its deployed events, for Loki
+	publish(res, tickRun{root: *root, state: *state, node: nodeName(*nodeDir), commit: commit, commitErr: commitErr, start: start, end: end, output: &output}, stderr)
 	if !res.OK() {
 		return 1
 	}
 	return 0
-}
-
-// checkoutRev is the checkout's commit, short, or empty when it cannot be read: the status names what it ran, and a
-// checkout that is no git repo (a test's) has none.
-func checkoutRev(dir string) string {
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--short", "HEAD").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
 }

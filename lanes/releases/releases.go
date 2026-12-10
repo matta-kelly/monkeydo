@@ -247,7 +247,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 		listed[r.Name] = true
 		names = append(names, r.Name)
 		if !l.installed(r) {
-			changes = append(changes, &change{l: l, r: r, keep: true})
+			changes = append(changes, &change{l: l, r: r, keep: true, fresh: !l.fetched(r)})
 		}
 	}
 	for _, name := range owned {
@@ -292,10 +292,17 @@ type change struct {
 	l    Lane
 	r    Release
 	keep bool // false: the release left git, and its folder goes
+	// fresh: git's version is not in place yet. false for a release whose version is there and only its links change
+	fresh bool
 }
 
 func (c *change) Thing() string { return c.r.Name }
 func (c *change) Owned() bool   { return c.keep }
+
+// Release says the app and version this change puts in place: a new version of a release git keeps.
+func (c *change) Release() (app, version string, ok bool) {
+	return c.r.Name, c.r.Version, c.keep && c.fresh
+}
 
 func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 	home := c.l.Node.Path(c.l.home(c.r.Name))

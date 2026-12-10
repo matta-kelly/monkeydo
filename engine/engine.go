@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"time"
 )
 
 // Source is what a tick reads: the declaration's checkout, and this node's folder in it.
@@ -32,6 +33,13 @@ type Change interface {
 	Owned() bool
 }
 
+// A Releaser is a change that puts an app's release in place, so the tick can say which version of which app it
+// deployed. ok is false for a change that is not a new version of an app: a removal, or a release already in place
+// whose links alone change.
+type Releaser interface {
+	Release() (app, version string, ok bool)
+}
+
 // A Lane is one kind of thing a node has.
 type Lane interface {
 	Name() string
@@ -54,6 +62,18 @@ type Result struct {
 	Failed map[string][]Failure // lane -> its failures; the lane itself is the thing when its Plan failed
 	// Releases are the releases the node holds, from the lane that reports them
 	Releases []ReleaseStatus
+	// Applied is each change the tick tried, in order, with how long it took: the events of a deploy come from it
+	Applied []Applied
+}
+
+// Applied is one change the tick tried: its lane and thing, the app and version when it was a release (Releaser), when
+// it ended and how long it took, and its failure, nil when it held.
+type Applied struct {
+	Lane, Thing  string
+	App, Version string
+	End          time.Time
+	Took         time.Duration
+	Failure      *Failure
 }
 
 // A Failure is one thing a tick could not make true, the step it failed at, and why.
@@ -95,7 +115,16 @@ func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writ
 		was := set(prev)
 		changed := map[string]bool{}
 		for _, c := range changes {
-			if f := apply(ctx, name, c, log); f != nil {
+			start := time.Now()
+			f := apply(ctx, name, c, log)
+			ap := Applied{Lane: name, Thing: c.Thing(), End: time.Now(), Took: time.Since(start), Failure: f}
+			if r, ok := c.(Releaser); ok {
+				if app, version, ok := r.Release(); ok {
+					ap.App, ap.Version = app, version
+				}
+			}
+			res.Applied = append(res.Applied, ap)
+			if f != nil {
 				res.Failed[name] = append(res.Failed[name], *f)
 				// the thing stays as it was, so its ownership does too
 				if was[c.Thing()] {

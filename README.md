@@ -31,6 +31,15 @@ tarball), and whether this tick changed it. The lane keeps the two annotations b
 (`.monkeydo-provenance`), so a held release reports them with no registry call. `monkeydo status` shows each release,
 so a change is traced from its push to the running pod.
 
+Each run also writes its deploy to the journal, for Loki, as `change_event` lines (identifier `monkeydo`, one JSON line
+each, `engine/event.go`): one for each app release the run changed (`step` "release": `app`, `version`, `verdict`,
+`duration_s`), then one for the run (`step` "total"), all with `event` "deployed", the `node`, `repo` "dazoo" and the
+`commit` of the checkout it applied. A run that changes nothing writes only its total. A total that is `fail` or `error`
+names `failed_check` and a `reason` (what broke, and how to recover), and its `log_ref` is `<node>:<path>`, a file in
+`/var/lib/monkeydo/logs` that holds that run's output only, kept 30 days. The contract is dazoo's
+`nodes/immutable/zookeeper/loki/change-event.schema.json`; `testdata/change-event.schema.json` is its copy, and the tests
+hold each line to it. A machine with no journal (`--root` another folder) writes none.
+
 ## Lanes
 
 | Lane | Source in the repo | What it keeps |
