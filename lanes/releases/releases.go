@@ -299,9 +299,9 @@ type change struct {
 func (c *change) Thing() string { return c.r.Name }
 func (c *change) Owned() bool   { return c.keep }
 
-// Release says the app and version this change puts in place: a new version of a release git keeps.
-func (c *change) Release() (app, version string, ok bool) {
-	return c.r.Name, c.r.Version, c.keep && c.fresh
+// App says the release this change is for: a release git keeps, and whether it puts a new version in place.
+func (c *change) App() (engine.AppRef, bool) {
+	return engine.AppRef{App: c.r.Name, Version: c.r.Version, New: c.fresh}, c.keep
 }
 
 func (c *change) Fix(ctx context.Context) (engine.Undo, error) {

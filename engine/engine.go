@@ -33,11 +33,17 @@ type Change interface {
 	Owned() bool
 }
 
-// A Releaser is a change that puts an app's release in place, so the tick can say which version of which app it
-// deployed. ok is false for a change that is not a new version of an app: a removal, or a release already in place
-// whose links alone change.
-type Releaser interface {
-	Release() (app, version string, ok bool)
+// AppRef names the app release a change belongs to, and whether the change puts that release's version in place.
+type AppRef struct {
+	App, Version string
+	New          bool // the change puts Version in place: the app's version changes this tick
+}
+
+// An AppChange is a change that belongs to an app's release: the release itself, or a Quadlet file or drop-in that
+// runs it. A tick says which version of which app it deployed from them, and a failure names its app. ok is false for a
+// change that is no app's.
+type AppChange interface {
+	App() (ref AppRef, ok bool)
 }
 
 // A Lane is one kind of thing a node has.
@@ -66,14 +72,14 @@ type Result struct {
 	Applied []Applied
 }
 
-// Applied is one change the tick tried: its lane and thing, the app and version when it was a release (Releaser), when
-// it ended and how long it took, and its failure, nil when it held.
+// Applied is one change the tick tried: its lane and thing, the app release it belongs to when it does (AppChange),
+// when it ended and how long it took, and its failure, nil when it held.
 type Applied struct {
-	Lane, Thing  string
-	App, Version string
-	End          time.Time
-	Took         time.Duration
-	Failure      *Failure
+	Lane, Thing string
+	AppRef
+	End     time.Time
+	Took    time.Duration
+	Failure *Failure
 }
 
 // A Failure is one thing a tick could not make true, the step it failed at, and why.
@@ -118,9 +124,9 @@ func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writ
 			start := time.Now()
 			f := apply(ctx, name, c, log)
 			ap := Applied{Lane: name, Thing: c.Thing(), End: time.Now(), Took: time.Since(start), Failure: f}
-			if r, ok := c.(Releaser); ok {
-				if app, version, ok := r.Release(); ok {
-					ap.App, ap.Version = app, version
+			if r, ok := c.(AppChange); ok {
+				if ref, ok := r.App(); ok {
+					ap.AppRef = ref
 				}
 			}
 			res.Applied = append(res.Applied, ap)

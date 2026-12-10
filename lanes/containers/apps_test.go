@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/matta-kelly/monkeydo/engine"
 	"github.com/matta-kelly/monkeydo/node"
@@ -18,6 +19,10 @@ const (
 
 // release puts an app's run files on the node, as the releases lane leaves them.
 func (w *world) release(app, file, content string) {
+	if _, err := os.Readlink(w.sd.n.Path(filepath.Join(releaseDir, app, "current"))); err != nil {
+		os.MkdirAll(w.sd.n.Path(filepath.Join(releaseDir, app, "sha-1")), 0o755)
+		os.Symlink("sha-1", w.sd.n.Path(filepath.Join(releaseDir, app, "current")))
+	}
 	node.Write(w.sd.n, filepath.Join(releaseDir, app, "current", file), node.File{Data: []byte(content), Mode: 0o644})
 }
 
@@ -239,5 +244,34 @@ func TestAKubeAppIsHeldToUserNSAuto(t *testing.T) {
 		if _, ok := w.onBox("shop.kube"); ok {
 			t.Fatalf("%s: the app was written", name)
 		}
+	}
+}
+
+func TestAFailedAppUnitNamesItsAppAndAnUnchangedAppsFilesNameNone(t *testing.T) {
+	w := appWorld(t)
+	w.tick()
+	w.sd.sickWhen = "PublishPort=9999"
+	w.git("apps/shop/shop.container.d/node.conf", strings.Replace(appDrop, "3070:3070", "9999:9999", 1))
+	w.git("web.container", web+"# changed\n")
+
+	res := w.tick()
+
+	named := map[string]string{}
+	for _, a := range res.Applied {
+		if a.Lane == "containers" {
+			named[filepath.Base(a.Thing)] = a.App + "@" + a.Version
+		}
+	}
+	if named["node.conf"] != "shop@sha-1" || named["web.container"] != "@" {
+		t.Fatalf("each change's app: %v", named)
+	}
+	var shop []engine.Event
+	for _, e := range res.Events(engine.TickFacts{Node: "n", Commit: strings.Repeat("a", 40), Start: time.Now(), End: time.Now()}) {
+		if e.App != "" {
+			shop = append(shop, e)
+		}
+	}
+	if len(shop) != 1 || shop[0].App != "shop" || shop[0].Version != "sha-1" || shop[0].Verdict != "fail" || !strings.Contains(shop[0].FailedCheck, "shop.container.d/node.conf") {
+		t.Fatalf("the app's line: %+v", shop)
 	}
 }

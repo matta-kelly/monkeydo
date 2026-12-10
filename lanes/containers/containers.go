@@ -233,31 +233,33 @@ func Units(want map[string][]byte) int {
 // app's run files and drop-ins beside them. It refuses a scope that would install nothing, since applying it would
 // remove every unit. nil is an account not on the node yet, which no tick applies.
 func (l Lane) Install(ctx context.Context, src engine.Source) (map[string][]byte, error) {
-	want, _, err := l.install(ctx, src)
+	want, _, _, err := l.install(ctx, src)
 	return want, err
 }
 
-// install is Install, with the scope it rendered for: nil for an account not on the node yet.
-func (l Lane) install(ctx context.Context, src engine.Source) (map[string][]byte, scope, error) {
+// install is Install, with the scope it rendered for (nil for an account not on the node yet) and the app release each
+// of its apps' files and drop-ins belongs to.
+func (l Lane) install(ctx context.Context, src engine.Source) (map[string][]byte, scope, map[string]engine.AppRef, error) {
 	l = l.defaults()
 	sc, err := l.scope(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if sc == nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	want, err := Render(src, l.Account)
 	if err != nil {
-		return nil, sc, err
+		return nil, sc, nil, err
 	}
-	if err := renderApps(l.Node, src, l.Account, want); err != nil {
-		return nil, sc, err
+	owners, err := renderApps(l.Node, src, l.Account, want)
+	if err != nil {
+		return nil, sc, nil, err
 	}
 	if len(want) == 0 {
-		return nil, sc, fmt.Errorf("%s: %w", l.Name(), NothingToInstall)
+		return nil, sc, nil, fmt.Errorf("%s: %w", l.Name(), NothingToInstall)
 	}
-	return want, sc, nil
+	return want, sc, owners, nil
 }
 
 // Plan proves the render, then names each file to remove, then each to write, builds first and containers last, then
@@ -274,7 +276,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 			return l.retire(ctx, owned)
 		}
 	}
-	want, sc, err := l.install(ctx, src)
+	want, sc, owners, err := l.install(ctx, src)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -320,7 +322,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 		if moved[name] {
 			// a drop-in restarts its unit itself only when the unit's own file stays: one that moves restarts it after
 			restarts := !dropIn(name) || !moved[base(name)]
-			changes = append(changes, &change{sc: sc, w: l.Window, file: name, keep: true, data: want[name], restarts: restarts, job: units.Job(want[base(name)])})
+			changes = append(changes, &change{sc: sc, w: l.Window, file: name, keep: true, data: want[name], restarts: restarts, job: units.Job(want[base(name)]), app: owner(owners, name)})
 		}
 	}
 	for _, name := range same {
@@ -328,9 +330,9 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 			continue
 		}
 		if uses(want[name], moved) {
-			changes = append(changes, &restart{sc: sc, w: l.Window, file: name})
+			changes = append(changes, &restart{sc: sc, w: l.Window, file: name, app: owner(owners, name)})
 		} else if l.neverStarted(ctx, sc, Unit(name)) {
-			changes = append(changes, &start{sc: sc, file: name})
+			changes = append(changes, &start{sc: sc, file: name, app: owner(owners, name)})
 		}
 	}
 	return changes, paths, nil
@@ -447,6 +449,23 @@ func (l Lane) neverStarted(ctx context.Context, sc scope, u string) bool {
 	return strings.TrimSpace(load) == "loaded" && strings.TrimSpace(active) == "inactive" && strings.TrimSpace(entered) == "0"
 }
 
+// owner is the app release a file or drop-in belongs to (owners is renderApps's), nil for dazoo's own Quadlets: an
+// app's run files from its release, and git's drop-ins for them.
+func owner(owners map[string]engine.AppRef, file string) *engine.AppRef {
+	if ref, ok := owners[file]; ok {
+		return &ref
+	}
+	return nil
+}
+
+// appRef is owner's answer as an engine.AppChange gives it.
+func appRef(a *engine.AppRef) (engine.AppRef, bool) {
+	if a == nil {
+		return engine.AppRef{}, false
+	}
+	return *a, true
+}
+
 // change writes or removes one Quadlet file or drop-in, and brings its unit to match.
 type change struct {
 	sc       scope
@@ -456,6 +475,7 @@ type change struct {
 	data     []byte
 	restarts bool // a written drop-in restarts its unit: its file does not move this tick
 	job      bool // its unit is a job, which its timer starts: never restarted here
+	app      *engine.AppRef
 }
 
 // restartsUnit is whether writing this path restarts its unit and watches it settle.
@@ -463,8 +483,9 @@ func (c *change) restartsUnit() bool {
 	return c.keep && c.restarts && !c.job && restarted[filepath.Ext(base(c.file))]
 }
 
-func (c *change) Thing() string { return c.sc.path(c.file) }
-func (c *change) Owned() bool   { return c.keep }
+func (c *change) Thing() string              { return c.sc.path(c.file) }
+func (c *change) App() (engine.AppRef, bool) { return appRef(c.app) }
+func (c *change) Owned() bool                { return c.keep }
 
 func (c *change) reload(ctx context.Context) error {
 	_, err := c.sc.ctl()(ctx, "daemon-reload")
@@ -549,10 +570,12 @@ type restart struct {
 	sc   scope
 	w    units.Window
 	file string
+	app  *engine.AppRef
 }
 
-func (r *restart) Thing() string { return r.sc.path(r.file) }
-func (r *restart) Owned() bool   { return true }
+func (r *restart) Thing() string              { return r.sc.path(r.file) }
+func (r *restart) App() (engine.AppRef, bool) { return appRef(r.app) }
+func (r *restart) Owned() bool                { return true }
 func (r *restart) Fix(context.Context) (engine.Undo, error) {
 	return func(context.Context) error { return nil }, nil
 }
@@ -565,10 +588,12 @@ func (r *restart) Healthy(ctx context.Context) error {
 type start struct {
 	sc   scope
 	file string
+	app  *engine.AppRef
 }
 
-func (s *start) Thing() string { return s.sc.path(s.file) }
-func (s *start) Owned() bool   { return true }
+func (s *start) Thing() string              { return s.sc.path(s.file) }
+func (s *start) App() (engine.AppRef, bool) { return appRef(s.app) }
+func (s *start) Owned() bool                { return true }
 func (s *start) Fix(ctx context.Context) (engine.Undo, error) {
 	_, err := s.sc.ctl()(ctx, "start", "--no-block", Unit(s.file))
 	return func(context.Context) error { return nil }, err

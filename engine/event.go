@@ -68,17 +68,16 @@ func (r Result) Events(f TickFacts) []Event {
 			DurationS: took.Seconds()}
 	}
 	var out []Event
-	for _, a := range r.Applied {
-		if a.App == "" {
-			continue
-		}
-		e := base("release", a.End, a.Took)
-		e.App, e.Version = a.App, a.Version
-		e.Verdict = Pass
-		if a.Failure != nil {
-			e.Verdict = a.Failure.verdict()
-			check := checkName(a.Lane, *a.Failure)
-			e.FailedCheck, e.Reason, e.LogRef = check, a.Failure.account(check, 0), f.LogRef
+	for _, g := range r.apps() {
+		e := base("release", g.end, g.took)
+		e.App, e.Version, e.Verdict = g.app, g.version, Pass
+		if g.failed != nil {
+			check := checkName(g.failed.Lane, *g.failed.Failure)
+			e.Verdict = g.failed.Failure.verdict()
+			e.FailedCheck, e.Reason, e.LogRef = check, g.failed.Failure.account(check, 0), f.LogRef
+			if g.verdict == Fail {
+				e.Verdict = Fail
+			}
 		}
 		out = append(out, e)
 	}
@@ -102,6 +101,61 @@ func (r Result) Events(f TickFacts) []Event {
 		total.FailedCheck, total.Reason, total.LogRef = firstCheck, first.account(firstCheck, n-1), f.LogRef
 	}
 	return append(out, total)
+}
+
+// appDeploy is what the tick did to one app: every change that belongs to its release, the release's own and the
+// Quadlet files that run it.
+type appDeploy struct {
+	app, version string
+	end          time.Time
+	took         time.Duration
+	failed       *Applied // the first change of the app that failed
+	verdict      string   // fail when any failure of the app's is a fail
+}
+
+// apps are the apps the tick deployed, in the order their first change was made: each one whose version the tick
+// changed, and each one a change of which failed (a container that did not settle on the release that did, or on an
+// unchanged one). One line each, since one app's deploy on one node is one thing: its verdict is its worst change's.
+func (r Result) apps() []appDeploy {
+	var out []appDeploy
+	index := map[string]int{}
+	changed := map[string]bool{}
+	for i := range r.Applied {
+		a := &r.Applied[i]
+		if a.App == "" {
+			continue
+		}
+		n, ok := index[a.App]
+		if !ok {
+			n = len(out)
+			index[a.App] = n
+			out = append(out, appDeploy{app: a.App, version: a.Version})
+		}
+		g := &out[n]
+		if a.New {
+			changed[a.App] = true
+			g.version = a.Version
+		}
+		g.took += a.Took
+		if a.End.After(g.end) {
+			g.end = a.End
+		}
+		if a.Failure != nil {
+			if g.failed == nil {
+				g.failed = a
+			}
+			if a.Failure.verdict() == Fail {
+				g.verdict = Fail
+			}
+		}
+	}
+	var kept []appDeploy
+	for _, g := range out {
+		if changed[g.app] || g.failed != nil {
+			kept = append(kept, g)
+		}
+	}
+	return kept
 }
 
 // checkName names what failed: the lane and its thing, or the lane alone when the lane itself failed.

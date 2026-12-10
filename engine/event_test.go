@@ -20,16 +20,24 @@ const testSHA = "0123456789abcdef0123456789abcdef01234567"
 type releaseChange struct {
 	fakeChange
 	app, version string
+	new          bool // a release put in place, not a Quadlet file that runs it
 }
 
-func (c *releaseChange) Release() (string, string, bool) { return c.app, c.version, true }
+func (c *releaseChange) App() (AppRef, bool) {
+	return AppRef{App: c.app, Version: c.version, New: c.new}, true
+}
 
-type releaseLane struct{ fakeLane }
+// releaseLane's changes belong to the app release app; new says they put it in place.
+type releaseLane struct {
+	fakeLane
+	app string
+	new bool
+}
 
 func (l *releaseLane) Plan(_ context.Context, _ Source, _ []string) ([]Change, []string, error) {
 	var out []Change
 	for _, c := range l.changes {
-		out = append(out, &releaseChange{fakeChange: *c, app: c.thing, version: "v2"})
+		out = append(out, &releaseChange{fakeChange: *c, app: l.app, version: "v2", new: l.new})
 	}
 	return out, l.want, nil
 }
@@ -53,7 +61,7 @@ func eventsOf(t *testing.T, lanes ...Lane) []Event {
 }
 
 func TestARolledBackReleaseIsAFailAndTheTotalFailsWithItsRecovery(t *testing.T) {
-	evs := eventsOf(t, &releaseLane{fakeLane{name: "releases", changes: []*fakeChange{{thing: "crate", owned: true, healthyErr: errors.New("crate.service restarted twice")}}}})
+	evs := eventsOf(t, &releaseLane{fakeLane: fakeLane{name: "releases", changes: []*fakeChange{{thing: "crate", owned: true, healthyErr: errors.New("crate.service restarted twice")}}}, app: "crate", new: true})
 	if len(evs) != 2 || evs[0].Verdict != Fail || evs[1].Verdict != Fail || evs[1].FailedCheck != "releases:crate" ||
 		!strings.Contains(evs[1].Reason, "restarted twice") || !strings.Contains(evs[1].Reason, "rolled back") || evs[1].LogRef == "" {
 		t.Fatalf("events: %+v", evs)
@@ -91,6 +99,39 @@ func TestALongReasonIsCutAndTheRecoveryStays(t *testing.T) {
 func TestATickThatHeldIsAPassWithNoFailureFields(t *testing.T) {
 	evs := eventsOf(t, &fakeLane{name: "files", changes: []*fakeChange{{thing: "/etc/a", owned: true}}})
 	if len(evs) != 1 || evs[0].Verdict != Pass || evs[0].FailedCheck != "" || evs[0].LogRef != "" || evs[0].DurationS != 2 {
+		t.Fatalf("events: %+v", evs)
+	}
+}
+
+func TestAContainerThatFailsAfterItsReleaseHeldMakesTheAppsOneLineAFail(t *testing.T) {
+	evs := eventsOf(t,
+		&releaseLane{fakeLane: fakeLane{name: "releases", changes: []*fakeChange{{thing: "shop", owned: true}}}, app: "shop", new: true},
+		&releaseLane{fakeLane: fakeLane{name: "containers", changes: []*fakeChange{
+			{thing: "/etc/containers/systemd/shop.container", owned: true, healthyErr: errors.New("shop.service is not active")}}}, app: "shop"})
+	if len(evs) != 2 {
+		t.Fatalf("one line for the app and one for the tick: %+v", evs)
+	}
+	app, total := evs[0], evs[1]
+	if app.App != "shop" || app.Version != "v2" || app.Verdict != Fail || app.FailedCheck != "containers:/etc/containers/systemd/shop.container" ||
+		!strings.Contains(app.Reason, "shop.service is not active") || app.LogRef == "" {
+		t.Fatalf("app line: %+v", app)
+	}
+	if total.App != "" || total.Verdict != Fail || total.FailedCheck != app.FailedCheck {
+		t.Fatalf("total: %+v", total)
+	}
+}
+
+func TestAContainerThatFailsOnAnUnchangedReleaseStillNamesItsApp(t *testing.T) {
+	evs := eventsOf(t, &releaseLane{fakeLane: fakeLane{name: "containers", changes: []*fakeChange{
+		{thing: "/etc/containers/systemd/shop.container.d/node.conf", owned: true, healthyErr: errors.New("shop.service is not active")}}}, app: "shop"})
+	if len(evs) != 2 || evs[0].App != "shop" || evs[0].Verdict != Fail {
+		t.Fatalf("events: %+v", evs)
+	}
+}
+
+func TestAContainerThatHeldOnAnUnchangedReleaseIsNoAppLine(t *testing.T) {
+	evs := eventsOf(t, &releaseLane{fakeLane: fakeLane{name: "containers", changes: []*fakeChange{{thing: "/etc/containers/systemd/shop.container", owned: true}}}, app: "shop"})
+	if len(evs) != 1 || evs[0].Step != "total" {
 		t.Fatalf("events: %+v", evs)
 	}
 }

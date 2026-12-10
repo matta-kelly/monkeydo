@@ -162,16 +162,19 @@ func AppReleases(src engine.Source) []string {
 // system's folder or of a's account's. It refuses an app whose release is not on the node, a file of the system's that
 // sets UserNS, a container of the system's with no drop-in, a drop-in for a file the release lacks, and, for the
 // system's, a file named as one of dazoo's.
-func renderApps(n node.Node, src engine.Source, account string, want map[string][]byte) error {
+func renderApps(n node.Node, src engine.Source, account string, want map[string][]byte) (map[string]engine.AppRef, error) {
+	owners := map[string]engine.AppRef{}
 	for _, a := range apps(src, account) {
 		drops, err := a.DropIns(src)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		cur := filepath.Join(releaseDir, a.name, "current")
+		version, _ := os.Readlink(n.Path(cur))
+		ref := engine.AppRef{App: a.name, Version: version}
 		entries, err := os.ReadDir(n.Path(cur))
 		if err != nil {
-			return fmt.Errorf("app %s: its release is not on the node (%s): %v", a, cur, err)
+			return nil, fmt.Errorf("app %s: its release is not on the node (%s): %v", a, cur, err)
 		}
 		files := map[string]bool{}
 		for _, e := range entries {
@@ -180,41 +183,43 @@ func renderApps(n node.Node, src engine.Source, account string, want map[string]
 			}
 			f, ok, err := node.Read(n, filepath.Join(cur, e.Name()))
 			if err != nil || !ok {
-				return fmt.Errorf("app %s: %s: %v", a, e.Name(), err)
+				return nil, fmt.Errorf("app %s: %s: %v", a, e.Name(), err)
 			}
 			for _, line := range strings.Split(string(f.Data), "\n") {
 				if a.account == "" && userns.MatchString(line) {
-					return fmt.Errorf("app %s: %s sets UserNS, which is the node's to set", a, e.Name())
+					return nil, fmt.Errorf("app %s: %s sets UserNS, which is the node's to set", a, e.Name())
 				}
 			}
 			if _, dup := want[e.Name()]; dup {
 				if a.account != "" {
-					return fmt.Errorf("app %s: %s is also one of %s's own Quadlets", a, e.Name(), a.account)
+					return nil, fmt.Errorf("app %s: %s is also one of %s's own Quadlets", a, e.Name(), a.account)
 				}
-				return fmt.Errorf("app %s: %s is also one of dazoo's files", a, e.Name())
+				return nil, fmt.Errorf("app %s: %s is also one of dazoo's files", a, e.Name())
 			}
 			want[e.Name()] = f.Data
+			owners[e.Name()] = ref
 			files[e.Name()] = true
 		}
 		if a.account == "" {
 			for name := range files {
 				if ext := filepath.Ext(name); (ext == ".container" || ext == ".kube") && lastUserNS(drops, name) == "" {
-					return fmt.Errorf("app %s: %s has no drop-in in git, so nothing keeps it in its own user namespace", a, name)
+					return nil, fmt.Errorf("app %s: %s has no drop-in in git, so nothing keeps it in its own user namespace", a, name)
 				}
 			}
 		}
 		for path, data := range drops {
 			file := strings.TrimSuffix(strings.SplitN(path, "/", 2)[0], ".d")
 			if !files[file] {
-				return fmt.Errorf("app %s: a drop-in for %s, which its release does not have", a, file)
+				return nil, fmt.Errorf("app %s: a drop-in for %s, which its release does not have", a, file)
 			}
 			if _, dup := want[path]; dup {
-				return fmt.Errorf("app %s: two drop-ins at %s", a, path)
+				return nil, fmt.Errorf("app %s: two drop-ins at %s", a, path)
 			}
 			want[path] = data
+			owners[path] = ref
 		}
 	}
-	return nil
+	return owners, nil
 }
 
 // dropInDir is whether a folder name is a Quadlet drop-in folder: <file>.<kind>.d.
