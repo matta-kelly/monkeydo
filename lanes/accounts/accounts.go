@@ -6,6 +6,11 @@
 // The name containers is not an account: it is the range rootful Podman gives each container with UserNS=auto
 // (podman-run(1)), at the place its manual names. The lane writes its line in /etc/subuid and /etc/subgid and makes no
 // user. One that leaves git is left in place too: a container may still run in it.
+//
+// The same file declares groups, one line each: "group <name> [<member>,<member>...]". A group that is missing is
+// created, and each declared member is added. The lane adds the members it declares and removes only a member it once
+// added and no longer declares, so a member it did not add (a system group's own) is never touched. A group is never
+// deleted. What it added is in its record as "member:<group>:<user>", and a group it made as "group:<name>".
 package accounts
 
 import (
@@ -44,17 +49,30 @@ type Lane struct {
 
 func (Lane) Name() string { return "accounts" }
 
+// Group is a group git declares and the members it gives it.
+type Group struct {
+	Name    string
+	Members []string
+}
+
 // Read is the node's account list in git: a missing file is no accounts.
 func Read(src engine.Source) ([]string, error) {
+	accts, _, err := parse(src)
+	return accts, err
+}
+
+// parse reads the node's accounts file: its accounts, and its groups.
+func parse(src engine.Source) ([]string, []Group, error) {
 	f, err := os.Open(filepath.Join(src.Checkout, "nodes", src.Node, "accounts"))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
 	seen := map[string]bool{}
+	groups := map[string]*Group{}
 	var out []string
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -65,8 +83,19 @@ func Read(src engine.Source) ([]string, error) {
 		if line == "" {
 			continue
 		}
+		if fields := strings.Fields(line); fields[0] == "group" {
+			g, err := parseGroup(fields[1:])
+			if err != nil {
+				return nil, nil, fmt.Errorf("accounts: %q: %w", line, err)
+			}
+			if groups[g.Name] != nil {
+				return nil, nil, fmt.Errorf("accounts: group %q is declared twice", g.Name)
+			}
+			groups[g.Name] = &g
+			continue
+		}
 		if !name.MatchString(line) || line == "root" {
-			return nil, fmt.Errorf("accounts: %q is not an account monkeydo may keep", line)
+			return nil, nil, fmt.Errorf("accounts: %q is not an account monkeydo may keep", line)
 		}
 		if !seen[line] {
 			seen[line] = true
@@ -74,12 +103,42 @@ func Read(src engine.Source) ([]string, error) {
 		}
 	}
 	sort.Strings(out)
-	return out, sc.Err()
+	var gs []Group
+	for _, g := range groups {
+		gs = append(gs, *g)
+	}
+	sort.Slice(gs, func(i, j int) bool { return gs[i].Name < gs[j].Name })
+	return out, gs, sc.Err()
+}
+
+// parseGroup reads the fields after "group": a name, and an optional comma list of members.
+func parseGroup(f []string) (Group, error) {
+	if len(f) < 1 || len(f) > 2 {
+		return Group{}, errors.New(`want "group <name> [<member>,<member>...]"`)
+	}
+	g := Group{Name: f[0]}
+	if !name.MatchString(g.Name) || g.Name == "root" {
+		return Group{}, fmt.Errorf("%q is not a group monkeydo may keep", g.Name)
+	}
+	seen := map[string]bool{}
+	if len(f) == 2 {
+		for _, m := range strings.Split(f[1], ",") {
+			if !name.MatchString(m) || m == "root" {
+				return Group{}, fmt.Errorf("%q is not a member monkeydo may add", m)
+			}
+			if !seen[m] {
+				seen[m] = true
+				g.Members = append(g.Members, m)
+			}
+		}
+	}
+	sort.Strings(g.Members)
+	return g, nil
 }
 
 // Plan names each listed account that is missing, or lacks its range or linger, and each kept account that left git.
 func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]engine.Change, []string, error) {
-	want, err := Read(src)
+	want, groups, err := parse(src)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -95,12 +154,19 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 			changes = append(changes, &change{n: l.Node, account: a, keep: true, was: s})
 		}
 	}
+	var things []string
 	for _, a := range owned {
-		if !listed[a] {
+		if strings.Contains(a, ":") {
+			things = append(things, a)
+		} else if !listed[a] {
 			changes = append(changes, &change{n: l.Node, account: a, keep: false})
 		}
 	}
-	return changes, want, nil
+	gchanges, gwant, err := l.planGroups(ctx, groups, things)
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(changes, gchanges...), append(want, gwant...), nil
 }
 
 // state is what the node has of an account.
@@ -323,6 +389,149 @@ func (c *change) Healthy(ctx context.Context) error {
 	}
 	if !s.ok() {
 		return fmt.Errorf("%s after the change: exists %v, subuid %v, subgid %v, linger %v", c.account, s.exists, s.subuid, s.subgid, s.linger)
+	}
+	return nil
+}
+
+// planGroups names each declared group that is missing, each declared member the group lacks, and each member the lane
+// once added that git no longer declares. It returns, as what the lane owns, the groups it made and the members it
+// added: a member that was in the group before the lane came is not in it. things are the lane's group and member
+// records.
+func (l Lane) planGroups(ctx context.Context, groups []Group, things []string) ([]engine.Change, []string, error) {
+	prev := map[string]bool{}
+	for _, t := range things {
+		prev[t] = true
+	}
+	var changes []engine.Change
+	var want []string
+	declared := map[string]bool{}
+	for _, g := range groups {
+		gt := "group:" + g.Name
+		members, exists, err := lookGroup(ctx, l.Node, g.Name)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !exists {
+			changes = append(changes, &groupChange{n: l.Node, group: g.Name, create: true})
+			want = append(want, gt)
+		} else if prev[gt] {
+			want = append(want, gt)
+		}
+		for _, m := range g.Members {
+			mt := memberThing(g.Name, m)
+			declared[mt] = true
+			switch {
+			case !members[m]:
+				changes = append(changes, &groupChange{n: l.Node, group: g.Name, member: m, add: true})
+				want = append(want, mt)
+			case prev[mt]:
+				want = append(want, mt)
+			}
+		}
+	}
+	for _, t := range things {
+		group, user, ok := splitMember(t)
+		if !ok || declared[t] {
+			continue
+		}
+		changes = append(changes, &groupChange{n: l.Node, group: group, member: user})
+	}
+	return changes, want, nil
+}
+
+func memberThing(group, user string) string { return "member:" + group + ":" + user }
+
+func splitMember(t string) (group, user string, ok bool) {
+	parts := strings.Split(t, ":")
+	if len(parts) != 3 || parts[0] != "member" {
+		return "", "", false
+	}
+	return parts[1], parts[2], true
+}
+
+// lookGroup reads a group's members from getent: "name:x:gid:a,b". A name getent does not know is no group.
+func lookGroup(ctx context.Context, n node.Node, g string) (map[string]bool, bool, error) {
+	out, err := n.Run(ctx, "getent", "group", g)
+	if err != nil {
+		return nil, false, nil
+	}
+	members := map[string]bool{}
+	if parts := strings.Split(strings.TrimSpace(out), ":"); len(parts) == 4 {
+		for _, m := range strings.Split(parts[3], ",") {
+			if m != "" {
+				members[m] = true
+			}
+		}
+	}
+	return members, true, nil
+}
+
+// groupChange is one step on a group: make it, add a member, or remove a member the lane added.
+type groupChange struct {
+	n      node.Node
+	group  string
+	member string
+	create bool // make the group
+	add    bool // add the member; false with a member is a removal
+}
+
+func (c *groupChange) Thing() string {
+	if c.create {
+		return "group:" + c.group
+	}
+	return memberThing(c.group, c.member)
+}
+
+// Owned is true for a group made and a member added, and false for a member removed.
+func (c *groupChange) Owned() bool { return c.create || c.add }
+
+func (c *groupChange) Fix(ctx context.Context) (engine.Undo, error) {
+	switch {
+	case c.create:
+		if _, err := c.n.Run(ctx, "groupadd", "--system", c.group); err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context) error {
+			_, err := c.n.Run(ctx, "groupdel", c.group)
+			return err
+		}, nil
+	case c.add:
+		if _, err := c.n.Run(ctx, "gpasswd", "--add", c.member, c.group); err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context) error {
+			_, err := c.n.Run(ctx, "gpasswd", "--delete", c.member, c.group)
+			return err
+		}, nil
+	}
+	members, exists, err := lookGroup(ctx, c.n, c.group)
+	if err != nil {
+		return nil, err
+	}
+	if !exists || !members[c.member] {
+		return func(context.Context) error { return nil }, nil
+	}
+	if _, err := c.n.Run(ctx, "gpasswd", "--delete", c.member, c.group); err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error {
+		_, err := c.n.Run(ctx, "gpasswd", "--add", c.member, c.group)
+		return err
+	}, nil
+}
+
+func (c *groupChange) Healthy(ctx context.Context) error {
+	members, exists, err := lookGroup(ctx, c.n, c.group)
+	if err != nil {
+		return err
+	}
+	switch {
+	case c.create && !exists:
+		return fmt.Errorf("group %s is missing after the change", c.group)
+	case c.add && !members[c.member]:
+		return fmt.Errorf("%s is not in group %s after the change", c.member, c.group)
+	case !c.create && !c.add && members[c.member]:
+		return fmt.Errorf("%s is still in group %s after the change", c.member, c.group)
 	}
 	return nil
 }

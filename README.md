@@ -48,7 +48,7 @@ the tests hold each line to it, and fail when it is not there, so run them under
 | `files` | `nodes/_shared/etc/`, `nodes/<node>/etc/` | Files under `/etc`, each with the reload its kind needs. A changed unit file reloads systemd and restarts the unit if it runs. A file in `sudoers.d/` is mode 0440, its name has no dot, and `visudo -cf` proves it before it is in place, since one bad file stops all of sudo |
 | `packages` | `nodes/<node>/packages` | Debian packages. Only packages monkeydo installed are ever removed |
 | `releases` | `nodes/<node>/releases` | Software another repo's CI published, pinned by digest: a tarball's https URL and sha256, or an OCI artifact on a registry. Kept at `/usr/local/lib/<name>/<version>`, with `current` and `prev` links. A line's `bin=<path>[,<path>]` links each program from `/usr/local/bin` through `current`, so every shell finds it; a file there the lane did not link is never replaced |
-| `accounts` | `nodes/<node>/accounts` | Users with a home, subuid and subgid ranges, and linger. Never deleted. The name `containers` is rootful Podman's range for `UserNS=auto`, with no user |
+| `accounts` | `nodes/<node>/accounts` | Users with a home, subuid and subgid ranges, and linger, and groups with their members. Never deleted. The name `containers` is rootful Podman's range for `UserNS=auto`, with no user |
 | `secrets` | `nodes/<node>/secrets/sealed/*.sops`, `nodes/<node>/secrets/files`, `nodes/<node>/secrets/openbao` | SOPS-sealed values, or values read from OpenBao, loaded as Podman secrets in root's Podman or an account's, their containers restarted on a change; or, where `files` lists them, written as files, mode 0600 |
 | `containers` | `nodes/<node>/`, `nodes/<node>/users/<account>/`, `nodes/<node>/apps/<app>/` | Quadlets for the system and for each account, in its own systemd; and each app's run files from its release, with the node's drop-ins |
 | `units` | `nodes/<node>/units` | systemd services and timers that run outside a container, enabled and running. Only units monkeydo started are ever stopped. A unit whose file left git is left clean: each tick resets the failed state of a not-found unit whose file git once declared for the node, and of no other |
@@ -65,6 +65,13 @@ A job is a container its timer starts, as a CronJob is to a Deployment: a Quadle
 `RemainAfterExit=yes` and no `[Install]`, beside a timer in `etc/systemd/system/` that `units` lists. A change to the
 job, or to a secret it claims, is written and never starts it: its next run takes the change, and a run that fails
 leaves its unit failed.
+
+A line `group <name> [<member>,<member>...]` in `accounts` declares a group, as `group crate-logs core,assembly`. A group
+that is missing is created (`groupadd --system`), and each declared member is added (`gpasswd`). The lane adds the
+members it declares and removes only a member it added and git no longer declares, so a system group such as
+`systemd-journal` keeps the members it has, and a declared member who was there before is left as it is. A group is
+never deleted. The record holds a group the lane made (`group:<name>`) and each member it added
+(`member:<group>:<user>`). A new membership reaches a process only after it restarts.
 
 A secret file is for a reader that takes a credential only from a file, such as Podman's registry login. Each line of
 `secrets/files` is a secret's name, sealed or from OpenBao, and a path: absolute, written by root, or `~<account>/<path>`,

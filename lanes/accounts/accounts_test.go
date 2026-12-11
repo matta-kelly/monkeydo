@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -21,8 +22,9 @@ type host struct {
 	n        *node.Fake
 	users    map[string]bool
 	linger   map[string]bool
-	autoSub  bool // useradd gives the account a range itself
-	noLinger bool // enable-linger "succeeds" but does nothing
+	autoSub  bool                // useradd gives the account a range itself
+	noLinger bool                // enable-linger "succeeds" but does nothing
+	groups   map[string][]string // group -> members, as getent reads them
 }
 
 func (h *host) appendRange(file, name string, start int) {
@@ -39,6 +41,30 @@ func (h *host) appendRange(file, name string, start int) {
 func (h *host) do(line string, _ []byte) (string, error, bool) {
 	f := strings.Fields(line)
 	switch {
+	case f[0] == "getent" && f[1] == "group":
+		m, ok := h.groups[f[2]]
+		if !ok {
+			return "", errors.New("exit status 2"), true
+		}
+		return f[2] + ":x:990:" + strings.Join(m, ","), nil, true
+	case f[0] == "groupadd":
+		h.groups[f[len(f)-1]] = nil
+		return "", nil, true
+	case f[0] == "groupdel":
+		delete(h.groups, f[1])
+		return "", nil, true
+	case f[0] == "gpasswd" && f[1] == "--add":
+		h.groups[f[3]] = append(h.groups[f[3]], f[2])
+		return "", nil, true
+	case f[0] == "gpasswd" && f[1] == "--delete":
+		var keep []string
+		for _, m := range h.groups[f[3]] {
+			if m != f[2] {
+				keep = append(keep, m)
+			}
+		}
+		h.groups[f[3]] = keep
+		return "", nil, true
 	case f[0] == "getent":
 		if h.users[f[2]] {
 			return f[2] + ":x:1001:1001::/home/" + f[2] + ":/usr/sbin/nologin", nil, true
@@ -89,7 +115,7 @@ type world struct {
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	n := &node.Fake{Root: t.TempDir()}
-	h := &host{t: t, n: n, users: map[string]bool{}, linger: map[string]bool{}}
+	h := &host{t: t, n: n, users: map[string]bool{}, linger: map[string]bool{}, groups: map[string][]string{}}
 	n.Do = h.do
 	rec, err := engine.LoadRecord(filepath.Join(t.TempDir(), "record.json"))
 	if err != nil {
@@ -261,5 +287,107 @@ func TestTheContainersRangeIsRefusedWhereItOverlaps(t *testing.T) {
 	w.list("containers\n")
 	if res := w.tick(); res.OK() || strings.Contains(w.file("/etc/subuid"), "containers:") {
 		t.Fatalf("ok %v, subuid %q", res.OK(), w.file("/etc/subuid"))
+	}
+}
+
+func TestAGroupIsMadeAndItsMembersAdded(t *testing.T) {
+	w := newWorld(t)
+	w.list("group crate-logs core,assembly\n")
+
+	res := w.tick()
+
+	got := w.host.groups["crate-logs"]
+	owned := w.rec.Owned("accounts")
+	sort.Strings(got)
+	if !res.OK() || !reflect.DeepEqual(got, []string{"assembly", "core"}) {
+		t.Fatalf("ok %v, members %v; log:\n%s", res.OK(), got, w.log.String())
+	}
+	want := []string{"group:crate-logs", "member:crate-logs:assembly", "member:crate-logs:core"}
+	sort.Strings(owned)
+	if !reflect.DeepEqual(owned, want) {
+		t.Fatalf("owned %v, want %v", owned, want)
+	}
+	if res := w.tick(); !res.OK() {
+		t.Fatal("second tick failed")
+	}
+}
+
+func TestAForeignMemberIsKept(t *testing.T) {
+	w := newWorld(t)
+	w.host.groups["systemd-journal"] = []string{"alice"}
+	w.list("group systemd-journal mkultra\n")
+	w.tick()
+	w.list("group systemd-journal\n")
+
+	res := w.tick()
+
+	got := w.host.groups["systemd-journal"]
+	if !res.OK() || !reflect.DeepEqual(got, []string{"alice"}) {
+		t.Fatalf("ok %v, members %v; want only alice (mkultra was added, then left git)", res.OK(), got)
+	}
+	// alice was never declared, and a declared member who was already there is never recorded
+	w.host.groups["systemd-journal"] = []string{"alice", "bob"}
+	w.list("group systemd-journal bob\n")
+	res = w.tick()
+	if !res.OK() || !reflect.DeepEqual(w.host.groups["systemd-journal"], []string{"alice", "bob"}) || len(w.rec.Owned("accounts")) != 0 {
+		t.Fatalf("members %v, owned %v; want bob kept, not owned", w.host.groups["systemd-journal"], w.rec.Owned("accounts"))
+	}
+	w.list("")
+	if res := w.tick(); !res.OK() || !reflect.DeepEqual(w.host.groups["systemd-journal"], []string{"alice", "bob"}) {
+		t.Fatalf("members %v; a member the lane did not add was removed", w.host.groups["systemd-journal"])
+	}
+}
+
+func TestAMemberTheLaneAddedIsRemovedWhenItLeavesGit(t *testing.T) {
+	w := newWorld(t)
+	w.list("group crate-logs core,assembly\n")
+	w.tick()
+	w.list("group crate-logs core\n")
+
+	res := w.tick()
+
+	if !res.OK() || !reflect.DeepEqual(w.host.groups["crate-logs"], []string{"core"}) {
+		t.Fatalf("ok %v, members %v; log:\n%s", res.OK(), w.host.groups["crate-logs"], w.log.String())
+	}
+	if _, ok := w.host.groups["crate-logs"]; !ok {
+		t.Fatal("the group was deleted")
+	}
+	for _, o := range w.rec.Owned("accounts") {
+		if o == "member:crate-logs:assembly" {
+			t.Fatal("a removed member is still owned")
+		}
+	}
+}
+
+func TestAGroupThatExistsIsNotMadeAgain(t *testing.T) {
+	w := newWorld(t)
+	w.host.groups["crate-logs"] = []string{"core"}
+	w.list("group crate-logs core,assembly\n")
+
+	res := w.tick()
+
+	for _, c := range w.host.n.Calls() {
+		if strings.HasPrefix(c, "groupadd") {
+			t.Fatal("an existing group was made again")
+		}
+	}
+	got := w.host.groups["crate-logs"]
+	if !res.OK() || !reflect.DeepEqual(got, []string{"core", "assembly"}) {
+		t.Fatalf("ok %v, members %v", res.OK(), got)
+	}
+	for _, o := range w.rec.Owned("accounts") {
+		if o == "group:crate-logs" || o == "member:crate-logs:core" {
+			t.Fatalf("owned %v; the group and core were there before", w.rec.Owned("accounts"))
+		}
+	}
+}
+
+func TestABadGroupLineIsRefused(t *testing.T) {
+	for _, bad := range []string{"group", "group root core", "group g a b", "group g root", "group g a\ngroup g b"} {
+		w := newWorld(t)
+		w.list(bad + "\n")
+		if res := w.tick(); res.OK() {
+			t.Fatalf("%q was accepted", bad)
+		}
 	}
 }
