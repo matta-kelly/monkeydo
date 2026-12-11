@@ -51,7 +51,7 @@ the tests hold each line to it, and fail when it is not there, so run them under
 | `accounts` | `nodes/<node>/accounts` | Users with a home, subuid and subgid ranges, and linger. Never deleted. The name `containers` is rootful Podman's range for `UserNS=auto`, with no user |
 | `secrets` | `nodes/<node>/secrets/sealed/*.sops`, `nodes/<node>/secrets/files`, `nodes/<node>/secrets/openbao` | SOPS-sealed values, or values read from OpenBao, loaded as Podman secrets in root's Podman or an account's, their containers restarted on a change; or, where `files` lists them, written as files, mode 0600 |
 | `containers` | `nodes/<node>/`, `nodes/<node>/users/<account>/`, `nodes/<node>/apps/<app>/` | Quadlets for the system and for each account, in its own systemd; and each app's run files from its release, with the node's drop-ins |
-| `units` | `nodes/<node>/units` | systemd services and timers that run outside a container, enabled and running. Only units monkeydo started are ever stopped |
+| `units` | `nodes/<node>/units` | systemd services and timers that run outside a container, enabled and running. Only units monkeydo started are ever stopped. A unit whose file left git is left clean: each tick resets the failed state of a not-found unit whose file git once declared for the node, and of no other |
 
 A release is proved by its digest before it is unpacked, and an archive path or link that leaves its folder is refused.
 The version before stays as `prev`, so a program still running from it keeps its files; older versions are removed.

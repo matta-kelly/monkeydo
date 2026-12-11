@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ type unit struct {
 	load   string // loaded, not-found, masked
 	file   string // enabled, disabled, static
 	active bool
+	failed bool // systemd holds a failed state for it, whatever its file
 	broken bool // start "succeeds", then the unit fails
 }
 
@@ -35,6 +37,17 @@ func (s systemd) do(line string, _ []byte) (string, error, bool) {
 		u = &unit{load: "not-found"}
 	}
 	switch f[1] {
+	case "list-units":
+		var out []string
+		for name, u := range s {
+			if u.failed {
+				out = append(out, name+" "+u.load+" failed failed "+name)
+			}
+		}
+		sort.Strings(out)
+		return strings.Join(out, "\n"), nil, true
+	case "reset-failed":
+		u.failed = false
 	case "show":
 		if f[2] == "-p" && f[3] == "NRestarts" {
 			return "0", nil, true
@@ -53,7 +66,7 @@ func (s systemd) do(line string, _ []byte) (string, error, bool) {
 	case "stop":
 		u.active = false
 	case "is-failed":
-		if u.broken {
+		if u.broken || u.failed {
 			return "", nil, true
 		}
 		return "", errors.New("exit status 1"), true
@@ -220,7 +233,70 @@ func TestASecondTickChangesNothing(t *testing.T) {
 	}
 	before := len(w.node.Calls())
 	res := w.tick()
-	if !res.OK() || w.log.Len() != 0 || len(w.node.Calls()) != before+2 {
+	if !res.OK() || w.log.Len() != 0 || len(w.node.Calls()) != before+3 {
 		t.Fatalf("ok %v, log %q, calls %v", res.OK(), w.log.String(), w.node.Calls()[before:])
+	}
+}
+
+// history makes git answer with the unit files the checkout once declared; every other command is systemd's.
+func (w *world) history(names ...string) {
+	w.node.Do = func(line string, in []byte) (string, error, bool) {
+		if strings.HasPrefix(line, "git ") {
+			var out []string
+			for _, n := range names {
+				out = append(out, "nodes/mutable/n/etc/systemd/system/"+n)
+			}
+			return strings.Join(out, "\n"), nil, true
+		}
+		return w.sd.do(line, in)
+	}
+}
+
+func TestAFailedUnitWhoseFileLeftGitIsResetAndASecondTickChangesNothing(t *testing.T) {
+	w := newWorld(t, systemd{
+		"tracelake-sync.service": {load: "not-found", failed: true},
+		"tracelake-sync.timer":   {load: "not-found", failed: true},
+	})
+	w.history("tracelake-sync.service", "tracelake-sync.timer")
+
+	if res := w.tick(); !res.OK() {
+		t.Fatalf("log:\n%s", w.log.String())
+	}
+	for name, u := range w.sd {
+		if u.failed {
+			t.Fatalf("%s is still failed; log:\n%s", name, w.log.String())
+		}
+	}
+	w.tick()
+	if w.ran("systemctl reset-failed") != 2 {
+		t.Fatalf("calls %v", w.node.Calls())
+	}
+}
+
+func TestAFailedUnitGitNeverDeclaredIsNotReset(t *testing.T) {
+	w := newWorld(t, systemd{"someone-else.service": {load: "not-found", failed: true}})
+	w.history("tracelake-sync.service")
+	w.tick()
+	if !w.sd["someone-else.service"].failed || w.ran("systemctl reset-failed") != 0 {
+		t.Fatalf("a unit monkeydo never managed was reset: %v", w.node.Calls())
+	}
+}
+
+func TestAFailedUnitThatHasAFileOrIsInGitIsNotReset(t *testing.T) {
+	w := newWorld(t, systemd{
+		"loaded.service":   {load: "loaded", file: "enabled", failed: true, active: true},
+		"declared.service": {load: "not-found", failed: true},
+	})
+	w.history("loaded.service", "declared.service")
+	p := filepath.Join(w.checkout, "nodes", "mutable", "n", "etc", "systemd", "system", "declared.service")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("[Service]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.tick()
+	if w.ran("systemctl reset-failed") != 0 {
+		t.Fatalf("calls %v", w.node.Calls())
 	}
 }

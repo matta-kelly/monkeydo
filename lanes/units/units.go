@@ -4,6 +4,10 @@
 // It owns only the units it enabled or started, so a unit that left git is stopped and disabled only if monkeydo did
 // that: a unit the node already ran is never stopped.
 //
+// A retired unit leaves the node clean: its files are gone (the files lane), it is stopped, and systemd holds no state
+// for it. A unit that failed and then lost its file stays "not-found, failed" until a reboot, so each tick resets
+// the failed state of a not-found unit whose file git once declared for this node, and never of any other.
+//
 // List a timer, not the oneshot service it fires: a oneshot ends inactive, so it would never read as healthy.
 package units
 
@@ -142,7 +146,99 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 		}
 		changes = append(changes, &change{n: l.Node, w: l.Window, unit: u, st: st, start: false})
 	}
-	return changes, keep, nil
+	resets, err := l.resets(ctx, src, ctl, listed, was)
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(changes, resets...), keep, nil
+}
+
+// resets names a reset of the failed state of each unit that is failed, has no unit file (not-found), and whose file
+// git declared for this node at some commit of the checkout (its own etc/systemd/system, or the shared one). A unit
+// git still declares, one the lane keeps, and one this tick stops are left: their failure is real, or not yet a
+// retirement. A checkout whose history cannot be read has nothing to reset.
+func (l Lane) resets(ctx context.Context, src engine.Source, ctl sd.Ctl, listed, owned map[string]bool) ([]engine.Change, error) {
+	out, err := ctl(ctx, "list-units", "--plain", "--no-legend", "--no-pager", "--state=failed")
+	if err != nil {
+		return nil, err
+	}
+	var failed []string
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 2 && f[1] == "not-found" && name.MatchString(f[0]) && !listed[f[0]] && !owned[f[0]] && !notOwned(f[0]) {
+			failed = append(failed, f[0])
+		}
+	}
+	if len(failed) == 0 {
+		return nil, nil
+	}
+	retired, err := retiredUnits(ctx, l.Node, src)
+	if err != nil {
+		return nil, nil
+	}
+	var changes []engine.Change
+	for _, u := range failed {
+		if retired[u] && !declaredNow(src, u) {
+			changes = append(changes, &reset{n: l.Node, unit: u})
+		}
+	}
+	return changes, nil
+}
+
+func notOwned(u string) bool {
+	for _, no := range NotOwned {
+		if strings.HasPrefix(u, no) {
+			return true
+		}
+	}
+	return false
+}
+
+// retiredUnits are the names of the unit files git declared for this node at any commit of the checkout.
+func retiredUnits(ctx context.Context, n node.Node, src engine.Source) (map[string]bool, error) {
+	out, err := n.Run(ctx, "git", "-c", "safe.directory=*", "-C", src.Checkout, "log", "--all", "--format=", "--name-only", "--",
+		"nodes/_shared/etc/systemd/system", filepath.Join("nodes", src.Node, "etc/systemd/system"))
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		if b := filepath.Base(strings.TrimSpace(line)); name.MatchString(b) {
+			seen[b] = true
+		}
+	}
+	return seen, nil
+}
+
+// declaredNow is whether git holds the unit's file now, for this node or shared.
+func declaredNow(src engine.Source, u string) bool {
+	for _, dir := range []string{filepath.Join("nodes", "_shared"), filepath.Join("nodes", src.Node)} {
+		if _, err := os.Stat(filepath.Join(src.Checkout, dir, "etc/systemd/system", u)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// reset clears the failed state systemd keeps for a unit that has no file. There is nothing to put back.
+type reset struct {
+	n    node.Node
+	unit string
+}
+
+func (c *reset) Thing() string { return c.unit }
+func (c *reset) Owned() bool   { return false }
+
+func (c *reset) Fix(ctx context.Context) (engine.Undo, error) {
+	_, err := sd.System(c.n)(ctx, "reset-failed", c.unit)
+	return nil, err
+}
+
+func (c *reset) Healthy(ctx context.Context) error {
+	if _, err := sd.System(c.n)(ctx, "is-failed", "--quiet", c.unit); err == nil {
+		return fmt.Errorf("%s is still failed after reset-failed", c.unit)
+	}
+	return nil
 }
 
 type change struct {
