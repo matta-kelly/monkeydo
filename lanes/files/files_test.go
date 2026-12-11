@@ -379,3 +379,24 @@ func TestASudoersFileSudoWouldSkipIsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestATmpfilesFileIsCreatedWhereItIsWrittenAndARefusedOneIsPutBack(t *testing.T) {
+	w := newWorld(t)
+	w.git("mutable/n", "tmpfiles.d/logs.conf", "d /var/log/x 2750 core x -\n", 0o644)
+
+	res := w.tick()
+
+	if _, _, ok := w.onBox("/etc/tmpfiles.d/logs.conf"); !res.OK() || !ok || !reflect.DeepEqual(w.node.Calls(), []string{"systemd-tmpfiles --create /etc/tmpfiles.d/logs.conf"}) {
+		t.Fatalf("ok %v, on box %v, calls %v", res.OK(), ok, w.node.Calls())
+	}
+
+	w = newWorld(t)
+	w.node.Fails["systemd-tmpfiles --create /etc/tmpfiles.d/logs.conf"] = "bad line"
+	w.git("mutable/n", "tmpfiles.d/logs.conf", "d /var/log/x bad\n", 0o644)
+	if res := w.tick(); res.OK() {
+		t.Fatal("a tmpfiles file the tool refuses was kept")
+	}
+	if _, _, ok := w.onBox("/etc/tmpfiles.d/logs.conf"); ok {
+		t.Fatal("the refused file is still on the box")
+	}
+}

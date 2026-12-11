@@ -207,6 +207,12 @@ func (c *change) live(ctx context.Context, present bool) error {
 	case isSysctl(c.path):
 		_, err := c.n.Run(ctx, "sysctl", "--system")
 		return err
+	case strings.HasPrefix(c.path, "/etc/tmpfiles.d/") && strings.HasSuffix(c.path, ".conf"):
+		if !present {
+			return nil // a folder it made stays: removing the rule never removes data
+		}
+		_, err := c.n.Run(ctx, "systemd-tmpfiles", "--create", c.path)
+		return err
 	case strings.HasPrefix(c.path, "/etc/ssh/sshd_config.d/") && strings.HasSuffix(c.path, ".conf"):
 		if _, err := c.n.Run(ctx, "sshd", "-t"); err != nil {
 			return err
