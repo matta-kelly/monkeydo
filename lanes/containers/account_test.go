@@ -153,15 +153,21 @@ func (b *acctBox) asAccount(cmd []string, stdin []byte) (string, error, bool) {
 		os.Remove(p(cmd[2]))
 		return "", nil, true
 	case "rmdir":
-		// rmdir <dir>: it takes an empty folder and refuses one with anything in it, as on the node
-		entries, err := os.ReadDir(p(cmd[1]))
+		// rmdir [--ignore-fail-on-non-empty] <dir>: it takes an empty folder and refuses one with anything in it, as on the
+		// node; with the flag, a folder with something in it is left, and that is no failure
+		ignore := cmd[1] == "--ignore-fail-on-non-empty"
+		dir := cmd[len(cmd)-1]
+		entries, err := os.ReadDir(p(dir))
 		if err != nil {
 			return "", errors.New("exit status 1"), true
 		}
 		if len(entries) > 0 {
+			if ignore {
+				return "", nil, true
+			}
 			return "", errors.New("exit status 1"), true
 		}
-		return "", os.Remove(p(cmd[1])), true
+		return "", os.Remove(p(dir)), true
 	}
 	return "", errors.New("unexpected: " + strings.Join(cmd, " ")), true
 }

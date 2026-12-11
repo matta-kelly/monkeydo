@@ -49,6 +49,7 @@ const (
 	CaseUngatedWarns     = "ungated-reads-pass-with-warning"
 	CaseGateRecovers     = "gate-recovers"
 	CaseSlowStartDropIn  = "slow-start-gets-timeout-drop-in"
+	CaseCleanup          = "cleanup"
 	CaseSetup            = "setup"
 	selfTestWindow       = 2 * time.Second
 	selfTestStartDropIn  = 256 // the start a probe of 100s + 3 x (2s + 40s) needs, and 30s more
@@ -244,6 +245,17 @@ func SelfTest(ctx context.Context, c SelfTestConfig) ([]Case, error) {
 		return nil
 	})
 	t.remove(slow)
+	// the lane takes its units and files away whole, as for an account whose folder left git: nothing of the test stays
+	run(CaseCleanup, func() error {
+		left, err := t.acct.As(t.ctx, t.n, node.Cmd{Name: "ls", Args: []string{"-A", t.dir}})
+		if err != nil || strings.TrimSpace(left) != "" {
+			return fmt.Errorf("the account's Quadlet folder is not empty after the removal: %q %v", strings.Join(strings.Fields(left), " "), err)
+		}
+		if pods, _ := t.acct.As(t.ctx, t.n, node.Cmd{Name: "podman", Args: []string{"pod", "ls", "--format", "{{.Name}}"}}); strings.Contains(pods, "mdst") {
+			return fmt.Errorf("a pod of the test is left: %s", strings.Join(strings.Fields(pods), " "))
+		}
+		return nil
+	})
 	return cases, nil
 }
 
@@ -291,6 +303,7 @@ func (t *selfTest) active(unit string) bool {
 // remove takes an app out of git and runs the lane over it, which stops its unit and removes each file of it as it does
 // for an account that leaves git, then removes its pod. It is run again at the end, and is no harm when nothing is there.
 func (t *selfTest) remove(app string) {
+	// the name of the app is the pod's: a pod that outlives its unit is removed with it
 	os.RemoveAll(filepath.Join(t.checkout, "nodes"))
 	if t.rec == nil {
 		t.rec, _ = engine.LoadRecord(filepath.Join(filepath.Dir(t.checkout), "record.json"))

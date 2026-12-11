@@ -215,6 +215,26 @@ func TestAnAccountAppWithADropInForAFileItsReleaseLacksIsRefused(t *testing.T) {
 	}
 }
 
+func TestAnAppWithTwoDropInsLeavesAnAccountWhole(t *testing.T) {
+	w := accountAppWorld(t)
+	w.git("users/assembly/apps/shop/shop.container.d/other.conf", acctAppDrop)
+	if res := w.appTick("assembly"); !res.OK() {
+		t.Fatalf("the first tick did not hold: %v", res.Failed)
+	}
+	os.RemoveAll(w.checkout + "/nodes/mutable/n/users/assembly/apps")
+
+	res := w.appTick("assembly")
+
+	_, first := w.at("assembly", "shop.container.d/node.conf")
+	_, second := w.at("assembly", "shop.container.d/other.conf")
+	if !res.OK() || first || second {
+		t.Fatalf("ok %v (%v), first drop-in left %v, second %v", res.OK(), res.Failed, first, second)
+	}
+	if _, err := os.Stat(w.box.n.Path("/home/assembly/.config/containers/systemd/shop.container.d")); err == nil {
+		t.Fatal("the app's drop-in folder was left behind")
+	}
+}
+
 func TestAnAppThatLeavesAnAccountsGitIsStoppedAndRemovedFromIt(t *testing.T) {
 	w := accountAppWorld(t)
 	w.appTick("assembly")

@@ -245,11 +245,12 @@ func (a account) remove(ctx context.Context, file string) error {
 	if !dropIn(file) {
 		return nil
 	}
-	// a folder the account still reads as empty is not there, and rmdir says so; one with a DropIn= of its own stays
+	// a folder the account still reads as empty is not there, and a folder that still has a drop-in stays: with two
+	// drop-ins, the first to go leaves it, and that is no failure of the removal
 	dir := filepath.Dir(a.path(file))
 	if _, err := a.as(ctx, nil, "ls", "-1", dir); err != nil {
 		return nil
 	}
-	_, err := a.as(ctx, nil, "rmdir", dir)
+	_, err := a.as(ctx, nil, "rmdir", "--ignore-fail-on-non-empty", dir)
 	return err
 }
