@@ -38,3 +38,13 @@ func TestDateTime(t *testing.T) {
 		t.Fatal("date-time")
 	}
 }
+
+func TestNotRefusesWhatItNames(t *testing.T) {
+	schema := []byte(`{"type":"string","not":{"pattern":"^v[0-9]"}}`)
+	if err := Validate(schema, []byte(`"1.2.3"`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Validate(schema, []byte(`"v1.2.3"`)); err == nil {
+		t.Fatal("a value the not schema matches was accepted")
+	}
+}

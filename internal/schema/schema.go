@@ -126,6 +126,10 @@ func check(schema, doc any, at string) error {
 					break
 				}
 			}
+		case "not":
+			if check(v, doc, at) == nil {
+				err = fmt.Errorf("%s: matches a schema it must not match", at)
+			}
 		case "if", "then":
 			// handled together below
 		default:

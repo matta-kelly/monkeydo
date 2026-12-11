@@ -28,7 +28,7 @@ func TestANewVersionIsAnAppLineAndATickThatChangesNothingIsOnlyATotal(t *testing
 	w := newWorld(t)
 	w.list(w.crate("v3.4.0"))
 	evs := w.events(w.tick())
-	if len(evs) != 2 || evs[0].Step != "release" || evs[0].App != "crate" || evs[0].Version != "v3.4.0" || evs[0].Verdict != "pass" ||
+	if len(evs) != 2 || evs[0].Step != "release" || evs[0].App != "crate" || evs[0].Version != "3.4.0" || evs[0].Verdict != "pass" ||
 		evs[1].Step != "total" || evs[1].Verdict != "pass" || evs[1].Commit != sha || evs[1].Run != evs[0].Run {
 		t.Fatalf("events: %+v", evs)
 	}
@@ -80,7 +80,7 @@ func TestAReleaseThatDoesNotMatchItsDigestIsAnErrorAppLineAndAnErrorTotalWithThe
 			t.Fatalf("%s: %+v", e.Step, e)
 		}
 	}
-	if evs[0].App != "crate" || evs[0].Version != "v3.4.0" {
+	if evs[0].App != "crate" || evs[0].Version != "3.4.0" {
 		t.Fatalf("the app line names what was tried: %+v", evs[0])
 	}
 }

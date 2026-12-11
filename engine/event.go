@@ -70,7 +70,7 @@ func (r Result) Events(f TickFacts) []Event {
 	var out []Event
 	for _, g := range r.apps() {
 		e := base("release", g.end, g.took)
-		e.App, e.Version, e.Verdict = g.app, g.version, Pass
+		e.App, e.Version, e.Verdict = g.app, strings.TrimPrefix(g.version, "v"), Pass
 		if g.failed != nil {
 			check := checkName(g.failed.Lane, *g.failed.Failure)
 			e.Verdict = g.failed.Failure.verdict()

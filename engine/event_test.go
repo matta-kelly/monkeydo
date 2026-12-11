@@ -105,7 +105,7 @@ func TestAContainerThatFailsAfterItsReleaseHeldMakesTheAppsOneLineAFail(t *testi
 		t.Fatalf("one line for the app and one for the tick: %+v", evs)
 	}
 	app, total := evs[0], evs[1]
-	if app.App != "shop" || app.Version != "v2" || app.Verdict != Fail || app.FailedCheck != "containers:/etc/containers/systemd/shop.container" ||
+	if app.App != "shop" || app.Version != "2" || app.Verdict != Fail || app.FailedCheck != "containers:/etc/containers/systemd/shop.container" ||
 		!strings.Contains(app.Reason, "shop.service is not active") || app.LogRef == "" {
 		t.Fatalf("app line: %+v", app)
 	}
