@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -38,6 +39,37 @@ const DefaultStart = 90 * time.Second
 // settleLimit is what a restart's command gets beyond the unit's start timeout, so the unit's own verdict comes
 // first and a limit of monkeydo's never hides it.
 const settleLimit = 15 * time.Second
+
+// tickUnit is the file of dazoo's unit that runs the tick, in the checkout, and the limit the lane holds a probe to is
+// its TimeoutStartSec: systemd ends a tick that runs longer, in the middle of a deploy. The lane reads it from the
+// checkout, so the two cannot drift. defaultTick is the limit when the checkout has no such file (a test's), and is
+// dazoo-sync.service's TimeoutStartSec today.
+const (
+	tickUnit    = "nodes/mutable/_sync/dazoo-sync.service"
+	defaultTick = 300 * time.Second
+)
+
+// TickHeadroom is the part of the tick that a probe may not use: the start's own margin (30s: the image pull and the
+// pod's creation are in the start), and 60s for the rest of the tick, which is the fetch of git (up to 15s), the
+// lanes before and after this one, and each change's settle window (10s). A probe that fails in more than the limit
+// less this ends the tick (systemd kills it), not the deploy.
+const TickHeadroom = Margin + 60*time.Second
+
+// tickLimit is how long the tick may run: TimeoutStartSec of dazoo-sync.service in the checkout. 0 is no limit.
+func tickLimit(src engine.Source) time.Duration {
+	data, err := os.ReadFile(filepath.Join(src.Checkout, tickUnit))
+	if err != nil {
+		return defaultTick
+	}
+	for _, s := range settings(map[string][]byte{"u": data}, "u") {
+		if s.section == "Service" && s.key == "TimeoutStartSec" {
+			if d, err := systemdTime(s.value); err == nil {
+				return d
+			}
+		}
+	}
+	return 0
+}
 
 // readinessDropIn is the drop-in the lane writes for a gated .kube whose probe needs a longer start than systemd's
 // default. Its name sorts first, so a drop-in of git's (which refuses to be shorter than the probe) comes after it.
@@ -389,8 +421,9 @@ func label(owners map[string]engine.AppRef, file string) string {
 // gaps are the lines for each .kube whose deploy the gate does not hold, and each volume a new uid range would lock:
 // a pod with no livenessProbe or no io.containers.sdnotify: healthy reads pass when it cannot serve; and under
 // UserNS=auto, a volume that has data and no :U keeps the files of the uid range it had, which the next range cannot
-// write (Podman gives only an empty volume to the new range).
-func gaps(want map[string][]byte, owners map[string]engine.AppRef) ([]string, error) {
+// write (Podman gives only an empty volume to the new range); and a gated pod whose probe takes longer to fail than the
+// tick may run (tick, the limit of dazoo-sync.service).
+func gaps(want map[string][]byte, owners map[string]engine.AppRef, tick time.Duration) ([]string, error) {
 	var out []string
 	for _, file := range kubes(want) {
 		g, err := gateOf(want, file)
@@ -403,6 +436,10 @@ func gaps(want map[string][]byte, owners map[string]engine.AppRef) ([]string, er
 		} else if g.Start != 0 && g.Start < g.Need() && hasKey(settings(want, file), "Service", "TimeoutStartSec") {
 			out = append(out, fmt.Sprintf("%s: TimeoutStartSec is %s, shorter than its probe needs (%s: initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds) + %s); systemd can end the start before the probe fails, and the reason is a timeout",
 				name, secs(g.Start), secs(g.Need()), secs(Margin)))
+		}
+		if g.Gated() && tick > 0 && g.Fail > tick-TickHeadroom {
+			out = append(out, fmt.Sprintf("%s: its probe takes %s to fail (initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds)), longer than the tick can wait, %s (dazoo-sync.service TimeoutStartSec=%s, less %s); a deploy that cannot serve ends the tick, not the probe",
+				name, secs(g.Fail), secs(tick-TickHeadroom), secs(tick), secs(TickHeadroom)))
 		}
 		if g.UserNS == "auto" {
 			for _, c := range g.Claims {

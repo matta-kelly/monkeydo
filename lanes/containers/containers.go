@@ -278,7 +278,7 @@ func (l Lane) Gaps(ctx context.Context, src engine.Source) ([]string, error) {
 	if err != nil || want == nil {
 		return nil, err
 	}
-	return gaps(want, owners)
+	return gaps(want, owners, tickLimit(src))
 }
 
 // RestartLimit is how long a restart of unit may run before monkeydo ends it: a gated .kube's unit is READY only when its
@@ -322,7 +322,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	if err := l.Validate(ctx, want); err != nil {
 		return nil, nil, err
 	}
-	lines, err := gaps(want, owners)
+	lines, err := gaps(want, owners, tickLimit(src))
 	if err != nil {
 		return nil, nil, err
 	}

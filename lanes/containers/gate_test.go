@@ -172,7 +172,7 @@ func TestAStartTimeoutOfGitIsLeftAndSaidWhenItIsShorterThanTheProbe(t *testing.T
 	if err := timeouts(short, owners); err != nil || len(short) != 3 {
 		t.Fatalf("a start of git's is left: %d files, err %v", len(short), err)
 	}
-	lines, _ := gaps(short, owners)
+	lines, _ := gaps(short, owners, 0)
 	if len(lines) != 1 || !strings.HasPrefix(lines[0], "hearsay-bay: TimeoutStartSec is 900s, shorter than its probe needs (1960s: initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds) + 30s)") {
 		t.Fatalf("lines %q", lines)
 	}
@@ -183,11 +183,11 @@ func TestAStartTimeoutOfGitIsLeftAndSaidWhenItIsShorterThanTheProbe(t *testing.T
 	if err := timeouts(long, nil); err != nil || len(long) != 3 {
 		t.Fatalf("a long start of git's: %d files, err %v", len(long), err)
 	}
-	if lines, _ := gaps(long, nil); len(lines) != 0 {
+	if lines, _ := gaps(long, nil, 0); len(lines) != 0 {
 		t.Fatalf("a long start says nothing: %q", lines)
 	}
 	none := render(bayYaml, map[string]string{"app.kube.d/node.conf": "[Service]\nTimeoutStartSec=infinity\n"})
-	if lines, _ := gaps(none, nil); len(lines) != 0 {
+	if lines, _ := gaps(none, nil, 0); len(lines) != 0 {
 		t.Fatalf("no timeout says nothing: %q", lines)
 	}
 	if g, _ := gateOf(none, "app.kube"); g.Start != 0 || g.Limit() != 1975*time.Second {
@@ -209,26 +209,26 @@ func TestSystemdTimeSpans(t *testing.T) {
 func TestEachUngatedKubeIsNamedAndEachVolumeWithoutUUnderUserNSAuto(t *testing.T) {
 	// board: a probe with no annotation, and a volume with no :U under UserNS=auto
 	board := render(boardYaml, map[string]string{"app.kube.d/node.conf": autoNS})
-	lines, err := gaps(board, map[string]engine.AppRef{"app.kube": {App: "board"}})
+	lines, err := gaps(board, map[string]engine.AppRef{"app.kube": {App: "board"}}, 0)
 	if err != nil || strings.Join(lines, "\n") != "board: no readiness gate; a deploy that cannot serve reads pass\n"+
 		"board: volume board-data at /data has no :U; a new uid range loses write access" {
 		t.Fatalf("board: %q, err %v", lines, err)
 	}
 	// sysmantic: gated, and :U
 	sst := render(sysmanticYaml, map[string]string{"app.kube.d/node.conf": autoNS})
-	if lines, err := gaps(sst, nil); err != nil || len(lines) != 0 {
+	if lines, err := gaps(sst, nil, 0); err != nil || len(lines) != 0 {
 		t.Fatalf("sysmantic: %q, err %v", lines, err)
 	}
 	// without UserNS=auto a volume's owner does not move
-	if lines, _ := gaps(render(sysmanticYaml, nil), nil); len(lines) != 0 {
+	if lines, _ := gaps(render(sysmanticYaml, nil), nil, 0); len(lines) != 0 {
 		t.Fatalf("no UserNS: %q", lines)
 	}
 	rootless := render(strings.Replace(boardYaml, "io.x", "", 1), nil)
-	if lines, _ := gaps(rootless, nil); len(lines) != 1 || !strings.HasPrefix(lines[0], "app: no readiness gate") {
+	if lines, _ := gaps(rootless, nil, 0); len(lines) != 1 || !strings.HasPrefix(lines[0], "app: no readiness gate") {
 		t.Fatalf("a .kube of dazoo's is named by its file: %q", lines)
 	}
 	// a UserNS in the file itself counts, and a later drop-in wins
-	if lines, _ := gaps(render(bayYaml, map[string]string{"app.kube.d/a.conf": autoNS, "app.kube.d/b.conf": "[Kube]\nUserNS=host\n"}), nil); len(lines) != 0 {
+	if lines, _ := gaps(render(bayYaml, map[string]string{"app.kube.d/a.conf": autoNS, "app.kube.d/b.conf": "[Kube]\nUserNS=host\n"}), nil, 0); len(lines) != 0 {
 		t.Fatalf("the last drop-in says host: %q", lines)
 	}
 }

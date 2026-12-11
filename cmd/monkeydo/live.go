@@ -42,6 +42,14 @@ What runs now, acted on: reversible, and each refused while a tick runs (not_fin
       remove each container or pod a unit of the scope made that does not run: its unit makes it again at its next
       start. Never a running one, one no unit made, a volume, an image, a secret or a network
 
+The self-test of the readiness gate, as root (nightly, by a timer):
+  monkeydo selftest [--account selftest] [--textfile PATH] [--state /var/lib/monkeydo]
+      runs the gate's cases (a pod whose probe passes holds, one that fails is rolled back and a fail, an ungated pod reads
+      pass with a warning, a slow start gets its start timeout) on this node's Podman, in throwaway pods of the account's
+      rootless Podman, which it removes. It prints each case, and with --textfile writes monkeydo_selftest_ok,
+      monkeydo_selftest_last_success_timestamp_seconds and monkeydo_selftest_case_ok, each with the Podman version as a
+      label. Exit status 1 is a failed case; it takes no lock of the tick's
+
   monkeydo help
 
 A scope is root (the system's systemd and root's podman) or an account with Quadlets in git. With --json, each verb

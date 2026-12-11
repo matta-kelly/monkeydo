@@ -163,6 +163,23 @@ running`. Another node's tick is its own, and no other node waits. Only a pod th
 serves is READY at its first passing check. The node's timer for the tick must allow the longest start of an app the node
 runs (dazoo's `dazoo-sync.service` ends the tick at 300 seconds).
 
+The tick limit. All of this runs inside one tick, which systemd ends at the `TimeoutStartSec` of dazoo's
+`dazoo-sync.service` (300 seconds), in the middle of a deploy. So a gated pod's probe must fail within that limit, less
+a headroom of 90 seconds: the start's own 30-second margin (the image pull and the pod's creation), and 60 seconds for
+the rest of the tick (the fetch of git, up to 15 seconds, the other lanes, and each change's 10-second settle window). With
+today's limit that is 210 seconds of `initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds)`. The lane
+reads the limit from the unit's file in the checkout (`nodes/mutable/_sync/dazoo-sync.service`), so the rule and the
+unit cannot drift; a checkout without that file is held to 300 seconds. For a pod that is gated and whose probe takes
+longer, the tick says, by app and with its fail time:
+
+```
+monkeydo: containers: warning: <app>: its probe takes <fail> to fail (initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds)), longer than the tick can wait, <limit less headroom> (dazoo-sync.service TimeoutStartSec=<limit>, less 90s); a deploy that cannot serve ends the tick, not the probe
+```
+
+It is one more of the lines behind `refuseUngated`. (A start that is allowed more time, by the drop-in above, still ends the
+tick when it runs past the limit: the drop-in keeps the unit's verdict ahead of a timeout of the unit's, and this line
+says the tick's own is nearer.)
+
 Each tick also says, for every `.kube` the lane renders, what the gate lacks, one line each, in the tick's log:
 
 ```
@@ -174,7 +191,31 @@ The first is for a pod with no `livenessProbe` in some container, or with no `io
 A third line is for a gated pod whose own `TimeoutStartSec=` is shorter than its probe needs. The second is for a pod under `UserNS=auto` (in its file or a drop-in) that mounts a `persistentVolumeClaim` whose
 `mountPath` has no `:U`: Podman gives a volume to a new uid range only while it is empty, so the next range cannot write
 the data. `monkeydo check` prints the same lines. One constant, `refuseUngated` in `cmd/monkeydo/main.go` (off), turns every
-line into a refusal: the scope changes nothing until git has every gate, every `:U` and every start timeout.
+line into a refusal: the scope changes nothing until git has every gate, every `:U`, every start timeout and every probe that fits the tick.
+
+### The self-test
+
+Crate's check cannot run the real-pod tests, and the Podman that matters is each node's own. So each node runs the same
+cases nightly, `monkeydo selftest`, from a timer in dazoo (`monkeydo-selftest.timer`, 04:30). It plays throwaway pods in the
+rootless Podman of an account (`selftest`) that has nothing else of Quadlets, through the lane as a tick runs it for an
+account, so it never touches the system's folder, which the tick's lane keeps whole, nor any app: its pods and units are
+named `mdst<pid>`, and all of it is removed at the end (the lane removes the units and files as for an account that leaves
+git, then `podman pod rm -f`). It takes no lock of the tick's, so a tick runs beside it. The cases:
+
+- `gate-passes`: a pod with the annotation and a probe that passes: the restart returns healthy, and the tick holds;
+- `gate-fails-rolls-back`: a probe that fails: the change fails at the healthy step, the reason says the readiness probe and
+  the app's own line, the YAML is put back, and the deploy is a fail;
+- `ungated-reads-pass-with-warning`: a pod with no annotation and a failing probe reads pass, and the lane says so;
+- `gate-recovers`: a passing probe again holds;
+- `slow-start-gets-timeout-drop-in`: an app that is ready at 95 seconds, past systemd's 90, is given its `TimeoutStartSec`
+  drop-in and holds.
+
+A run takes about 4 minutes. It prints each case, and with `--textfile` writes Alloy's textfile metrics, each with the Podman
+version as a label: `monkeydo_selftest_ok` (1 when every case passed), `monkeydo_selftest_last_success_timestamp_seconds`
+(kept from the file before when a run fails) and `monkeydo_selftest_case_ok{case=...}`. A case that fails is a finding, not
+a failed run: the exit status is 1, and the timer's service takes 1 as success, so the metric is the finding. A self-test that
+cannot begin (the account has other Quadlets, the image does not pull) is the case `setup`. The same cases are the repository's
+`TestRealPodGate` (`just check-podman`).
 
 Secret values are passed on stdin only, never in arguments or logs. In an account's home, monkeydo reads and writes only
 as that account.
@@ -190,6 +231,7 @@ monkeydo ps     <scope> [--json]
 monkeydo logs   <scope> <unit> | --container <name>  [--lines N] [--since T] [--json]
 monkeydo restart <scope> <unit> [--json]
 monkeydo rm     <scope> <name>... [--json]
+monkeydo selftest [--account selftest] [--textfile PATH]
 monkeydo version
 monkeydo help
 ```
@@ -235,7 +277,7 @@ A change lands through crate's merge queue on the server (`git land`). Each move
 publishes it as an OCI artifact, `ghcr.io/matta-kelly/monkeydo:<x.y.z>`, and prints its pin line, the pin a node takes
 in dazoo.
 
-`just check-podman` runs the real-pod tests (about 4 minutes). They need rootless Podman and the user's systemd, write the
+`just check-podman` runs the real-pod tests, the self-test's cases (about 4 minutes). They need rootless Podman and the user's systemd, write the
 user's `~/.config/containers/systemd`, and refuse to run where another Quadlet is.
 
 The YAML of a `.kube` is read with `go.yaml.in/yaml/v3`, vendored in `vendor/`, so the build and the check reach no network.
