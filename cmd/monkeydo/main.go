@@ -61,7 +61,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	state := fl.String("state", "/var/lib/monkeydo", "where monkeydo keeps its record")
 	quadlet := fl.String("quadlet", "", "check: prove each render with this quadlet generator, as the node does")
 	fetched := fl.String("releases", "", "check: an OCI image layout holding the releases monkeydo pins names, fetched before the check")
-	laneList := fl.String("lanes", "files", "the lanes to run, in this order: files, packages, releases, accounts, secrets, containers, units")
+	laneList := fl.String("lanes", "files", "the lanes to run: accounts, files, packages, releases, secrets, containers, units. They run in that order, whatever order they are listed in")
 	if err := fl.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -156,10 +156,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	for i, name := range names {
 		names[i] = strings.TrimSpace(name)
 		if _, ok := known[names[i]]; !ok {
-			fmt.Fprintf(stderr, "monkeydo: no lane %q: files, packages, releases, accounts, secrets, containers or units\n", names[i])
+			fmt.Fprintf(stderr, "monkeydo: no lane %q: accounts, files, packages, releases, secrets, containers or units\n", names[i])
 			return 2
 		}
 	}
+	names = inOrder(names)
 
 	// One tick at a time: a second run waits for none, it stops.
 	if err := os.MkdirAll(*state, 0o755); err != nil {
@@ -213,4 +214,29 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// laneOrder is the order the lanes run in, and each lane needs the ones before it:
+//   - accounts first: a group or a user is what a file's owner (a tmpfiles folder) and a secret's account name
+//   - files: the config a package, a release or a service reads, and the unit files that units starts
+//   - packages: the programs that releases, secrets and containers run with
+//   - releases: the programs and each app's Quadlets, which containers renders
+//   - secrets: the values a container claims, so they exist when its unit starts
+//   - containers: the Quadlets that a timer in units can fire
+//   - units last: a timer needs a loaded unit, so the files and containers it fires are in place
+var laneOrder = []string{"accounts", "files", "packages", "releases", "secrets", "containers", "units"}
+
+// inOrder is the named lanes, each once, in laneOrder: the order a node's list is written in never matters.
+func inOrder(names []string) []string {
+	want := map[string]bool{}
+	for _, n := range names {
+		want[n] = true
+	}
+	var out []string
+	for _, n := range laneOrder {
+		if want[n] {
+			out = append(out, n)
+		}
+	}
+	return out
 }
