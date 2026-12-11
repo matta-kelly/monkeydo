@@ -27,6 +27,14 @@ type Node interface {
 	RunCmd(ctx context.Context, c Cmd) (string, error)
 }
 
+type limitKey struct{}
+
+// WithLimit is ctx with a time limit for each command a Real node runs under it, in place of the node's own: a unit
+// whose start is held for its readiness probe takes as long as the probe, which the node's 60 seconds would end.
+func WithLimit(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, limitKey{}, d)
+}
+
 // Cmd is a command with what Run does not give it: stdin, and environment added to the node's own.
 type Cmd struct {
 	Name  string
@@ -59,6 +67,9 @@ func (r Real) RunCmd(ctx context.Context, c Cmd) (string, error) {
 	limit := r.Limit
 	if limit == 0 {
 		limit = 60 * time.Second
+	}
+	if l, ok := ctx.Value(limitKey{}).(time.Duration); ok {
+		limit = l
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()

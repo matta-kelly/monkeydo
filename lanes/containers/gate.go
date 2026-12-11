@@ -1,0 +1,416 @@
+package containers
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/matta-kelly/monkeydo/engine"
+)
+
+// The readiness gate. An app is a .kube, and a deploy of it is judged by its unit: Quadlet makes a .kube's unit
+// Type=notify, and the pod annotation io.containers.sdnotify: healthy makes `podman kube play` send READY only when
+// the pod's containers pass the health check that podman builds from each livenessProbe. So `systemctl restart`
+// returns only when the app serves, and fails when it never does. A pod with no probe or no annotation is READY as
+// soon as it starts, so a deploy that cannot serve reads pass.
+//
+// Podman does not document the annotation (its man pages and docs.podman.io have no mention of it, in any version
+// up to the newest): its source does, pkg/domain/infra/abi/play.go (sdNotifyAnnotation) and play_utils.go
+// (getSdNotifyMode). TestRealPodGate pins the behavior, so a Podman that changes it fails there.
+
+// sdnotifyAnnotation is the pod annotation that holds the unit's READY until the pod is healthy.
+const sdnotifyAnnotation = "io.containers.sdnotify"
+
+// Margin is what a start needs beyond the time a probe takes to fail: pulling the image, creating the pod, and
+// starting the containers happen inside the unit's start.
+const Margin = 30 * time.Second
+
+// DefaultStart is systemd's own start timeout, which a .kube unit has when nothing sets one (Quadlet sets none).
+const DefaultStart = 90 * time.Second
+
+// settleLimit is what a restart's command gets beyond the unit's start timeout, so the unit's own verdict comes
+// first and a limit of monkeydo's never hides it.
+const settleLimit = 15 * time.Second
+
+// readinessDropIn is the drop-in the lane writes for a gated .kube whose probe needs a longer start than systemd's
+// default. Its name sorts first, so a drop-in of git's (which refuses to be shorter than the probe) comes after it.
+const readinessDropIn = "00-monkeydo-readiness.conf"
+
+// Probe is the time a livenessProbe takes to fail, as Podman turns it into a health check: its start period is
+// initialDelaySeconds, its interval periodSeconds, its timeout timeoutSeconds and its retries failureThreshold,
+// with Kubernetes's defaults (10s, 1s, 3) where a field is not set.
+type Probe struct {
+	Initial, Period, Timeout time.Duration
+	Threshold                int
+}
+
+// Fail is how long a probe that never passes takes to fail the pod: the start period, then each of the retries takes
+// an interval and a timeout.
+func (p Probe) Fail() time.Duration {
+	return p.Initial + time.Duration(p.Threshold)*(p.Period+p.Timeout)
+}
+
+// Claim is a persistentVolumeClaim a pod mounts, at one mountPath.
+type Claim struct {
+	Volume, Path string
+	U            bool // the mountPath has Podman's :U option
+}
+
+// Gate is what a .kube's pod has for the readiness gate, and what its start needs.
+type Gate struct {
+	Annotated bool          // the pod has io.containers.sdnotify: healthy
+	Probed    bool          // every container has a livenessProbe
+	Fail      time.Duration // the longest time any container's probe takes to fail
+	UserNS    string        // the unit's UserNS
+	Claims    []Claim
+	Start     time.Duration // the unit's start timeout: git's, the lane's own, or systemd's default; 0 is none
+}
+
+// Gated is whether a deploy that cannot serve fails: the annotation holds READY, and every container has a probe.
+func (g Gate) Gated() bool { return g.Annotated && g.Probed }
+
+// Need is the start timeout a gated pod's probe needs: its time to fail, and the margin.
+func (g Gate) Need() time.Duration { return g.Fail + Margin }
+
+// Limit is how long a restart of the unit may run before monkeydo ends it: the unit's own start timeout, and a little
+// more. A unit with no start timeout is given what its probe needs.
+func (g Gate) Limit() time.Duration {
+	start := g.Start
+	if start == 0 {
+		start = g.Need()
+	}
+	return start + settleLimit
+}
+
+// gateOf is the gate of one .kube in a render: its YAML (Yaml=) and its settings, the file's and its drop-ins'.
+func gateOf(want map[string][]byte, file string) (Gate, error) {
+	var g Gate
+	set := settings(want, file)
+	for _, s := range set {
+		if s.key == "UserNS" && s.section == "Kube" {
+			g.UserNS = s.value
+		}
+		if s.key == "TimeoutStartSec" && s.section == "Service" {
+			d, err := systemdTime(s.value)
+			if err != nil {
+				return g, fmt.Errorf("%s: TimeoutStartSec=%s: %v", file, s.value, err)
+			}
+			g.Start = d
+		}
+	}
+	if g.Start == 0 && !hasKey(set, "Service", "TimeoutStartSec") {
+		g.Start = DefaultStart
+	}
+	probed, seen := true, false
+	for _, s := range set {
+		if s.key != "Yaml" || s.section != "Kube" {
+			continue
+		}
+		data, ok := want[filepath.Base(s.value)]
+		if !ok {
+			continue
+		}
+		dec := yaml.NewDecoder(bytes.NewReader(data))
+		for {
+			var doc podDoc
+			err := dec.Decode(&doc)
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return g, fmt.Errorf("%s: the YAML %s is not readable: %v", file, s.value, err)
+			}
+			pod, ok := doc.pod()
+			if !ok {
+				continue
+			}
+			seen = true
+			if pod.annotated() {
+				g.Annotated = true
+			}
+			claims := map[string]string{}
+			for _, v := range pod.Spec.Volumes {
+				if v.PVC.ClaimName != "" {
+					claims[v.Name] = v.PVC.ClaimName
+				}
+			}
+			for _, c := range pod.Spec.Containers {
+				if c.Liveness == nil {
+					probed = false
+				} else if f := c.Liveness.probe().Fail(); f > g.Fail {
+					g.Fail = f
+				}
+			}
+			for _, c := range append(append([]podContainer{}, pod.Spec.InitContainers...), pod.Spec.Containers...) {
+				for _, m := range c.Mounts {
+					if _, ok := claims[m.Name]; ok {
+						g.Claims = append(g.Claims, Claim{Volume: claims[m.Name], Path: m.Path, U: hasU(m.Path)})
+					}
+				}
+			}
+		}
+	}
+	g.Probed = seen && probed
+	return g, nil
+}
+
+// hasU is whether a volumeMount's mountPath has Podman's :U option (<path>:<option>,<option>).
+func hasU(path string) bool {
+	_, opts, ok := strings.Cut(path, ":")
+	if !ok {
+		return false
+	}
+	for _, o := range strings.Split(opts, ",") {
+		if o == "U" {
+			return true
+		}
+	}
+	return false
+}
+
+// podDoc is the part of a Kubernetes document the gate reads: a Pod, or a workload whose template is one.
+type podDoc struct {
+	Kind     string  `yaml:"kind"`
+	Metadata podMeta `yaml:"metadata"`
+	Spec     podSpec `yaml:"spec"`
+}
+
+type podMeta struct {
+	Annotations map[string]string `yaml:"annotations"`
+}
+
+type podSpec struct {
+	Containers     []podContainer `yaml:"containers"`
+	InitContainers []podContainer `yaml:"initContainers"`
+	Volumes        []podVolume    `yaml:"volumes"`
+	Template       *struct {
+		Metadata podMeta `yaml:"metadata"`
+		Spec     podSpec `yaml:"spec"`
+	} `yaml:"template"`
+}
+
+type podContainer struct {
+	Name     string     `yaml:"name"`
+	Liveness *podProbe  `yaml:"livenessProbe"`
+	Mounts   []podMount `yaml:"volumeMounts"`
+}
+
+type podMount struct {
+	Name string `yaml:"name"`
+	Path string `yaml:"mountPath"`
+}
+
+type podVolume struct {
+	Name string `yaml:"name"`
+	PVC  struct {
+		ClaimName string `yaml:"claimName"`
+	} `yaml:"persistentVolumeClaim"`
+}
+
+type podProbe struct {
+	Initial   int `yaml:"initialDelaySeconds"`
+	Period    int `yaml:"periodSeconds"`
+	Timeout   int `yaml:"timeoutSeconds"`
+	Threshold int `yaml:"failureThreshold"`
+}
+
+// probe is the probe as Podman's kube play reads it: a field under 1 is Kubernetes's default.
+func (p *podProbe) probe() Probe {
+	or := func(v, def int) time.Duration {
+		if v < 1 {
+			v = def
+		}
+		return time.Duration(v) * time.Second
+	}
+	th := p.Threshold
+	if th < 1 {
+		th = 3
+	}
+	return Probe{Initial: time.Duration(p.Initial) * time.Second, Period: or(p.Period, 10), Timeout: or(p.Timeout, 1), Threshold: th}
+}
+
+// pod is the Pod of a document, or the Pod a workload's template makes: Podman plays a Pod, a Deployment, a DaemonSet
+// and a Job.
+type pod struct {
+	Metadata podMeta
+	Spec     podSpec
+}
+
+func (d podDoc) pod() (pod, bool) {
+	switch d.Kind {
+	case "Pod":
+		return pod{d.Metadata, d.Spec}, true
+	case "Deployment", "DaemonSet", "Job", "StatefulSet", "ReplicaSet":
+		if d.Spec.Template != nil {
+			return pod{d.Spec.Template.Metadata, d.Spec.Template.Spec}, true
+		}
+	}
+	return pod{}, false
+}
+
+// annotated is whether the pod holds its unit's READY until it is healthy: for the whole pod, or for a container.
+func (p pod) annotated() bool {
+	for k, v := range p.Metadata.Annotations {
+		if (k == sdnotifyAnnotation || strings.HasPrefix(k, sdnotifyAnnotation+"/")) && v == "healthy" {
+			return true
+		}
+	}
+	return false
+}
+
+// setting is one line of a unit's file or of a drop-in.
+type setting struct{ section, key, value string }
+
+// settings are the lines of a .kube file and then of its drop-ins in name order, as Quadlet reads them: a later line
+// of a key is the key's last word.
+func settings(want map[string][]byte, file string) []setting {
+	names := []string{file}
+	var drops []string
+	for name := range want {
+		if strings.HasPrefix(name, file+".d/") {
+			drops = append(drops, name)
+		}
+	}
+	sort.Strings(drops)
+	names = append(names, drops...)
+	var out []setting
+	for _, name := range names {
+		section := ""
+		for _, line := range strings.Split(string(want[name]), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+				section = strings.Trim(line, "[]")
+				continue
+			}
+			if k, v, ok := strings.Cut(line, "="); ok && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, ";") {
+				out = append(out, setting{section, strings.TrimSpace(k), strings.TrimSpace(v)})
+			}
+		}
+	}
+	return out
+}
+
+func hasKey(set []setting, section, key string) bool {
+	for _, s := range set {
+		if s.section == section && s.key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// systemdTime is a systemd time span: seconds, or numbers with units (5min, 1h 30s). infinity and 0 are none (0).
+func systemdTime(v string) (time.Duration, error) {
+	v = strings.TrimSpace(v)
+	if v == "infinity" || v == "" {
+		return 0, nil
+	}
+	units := map[string]time.Duration{"": time.Second, "s": time.Second, "sec": time.Second, "second": time.Second, "seconds": time.Second,
+		"m": time.Minute, "min": time.Minute, "minute": time.Minute, "minutes": time.Minute, "h": time.Hour, "hr": time.Hour,
+		"hour": time.Hour, "hours": time.Hour, "ms": time.Millisecond, "msec": time.Millisecond, "us": time.Microsecond, "usec": time.Microsecond}
+	var total time.Duration
+	for _, part := range strings.Fields(v) {
+		i := 0
+		for i < len(part) && (part[i] >= '0' && part[i] <= '9' || part[i] == '.') {
+			i++
+		}
+		n, err := strconv.ParseFloat(part[:i], 64)
+		if err != nil {
+			return 0, fmt.Errorf("not a time span")
+		}
+		unit, ok := units[part[i:]]
+		if !ok {
+			return 0, fmt.Errorf("not a time span")
+		}
+		total += time.Duration(n * float64(unit))
+	}
+	return total, nil
+}
+
+// secs is a duration as the lane writes it: whole seconds.
+func secs(d time.Duration) string { return fmt.Sprintf("%ds", int(d.Round(time.Second)/time.Second)) }
+
+// timeouts gives each gated .kube the start it needs. A pod whose probe takes longer to fail than systemd's default
+// start allows gets a drop-in of the lane's own with TimeoutStartSec set to the time its probe takes to fail, and the
+// margin: so the probe fails the start, and the reason is the app's, not a timeout's. A start timeout of git's is left
+// as it is (gaps says when it is shorter). It adds the drop-in to want.
+func timeouts(want map[string][]byte, owners map[string]engine.AppRef) error {
+	for _, file := range kubes(want) {
+		g, err := gateOf(want, file)
+		if err != nil {
+			return err
+		}
+		if !g.Gated() {
+			continue
+		}
+		need := g.Need()
+		if hasKey(settings(want, file), "Service", "TimeoutStartSec") {
+			continue // git's own: gaps says when it is shorter than the probe needs
+		}
+		if need <= DefaultStart {
+			continue
+		}
+		name := file + ".d/" + readinessDropIn
+		want[name] = []byte(fmt.Sprintf("# monkeydo: the start takes as long as its probe needs to fail, and %s more: initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds)\n[Service]\nTimeoutStartSec=%d\n", secs(Margin), int(need/time.Second)))
+		if ref, ok := owners[file]; ok {
+			owners[name] = ref
+		}
+	}
+	return nil
+}
+
+// kubes are the .kube files of a render, in name order.
+func kubes(want map[string][]byte) []string {
+	var out []string
+	for name := range want {
+		if filepath.Ext(name) == ".kube" && !strings.Contains(name, "/") {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// label is what a warning calls a .kube: its app, or its file without the extension.
+func label(owners map[string]engine.AppRef, file string) string {
+	if ref, ok := owners[file]; ok {
+		return ref.App
+	}
+	return strings.TrimSuffix(file, filepath.Ext(file))
+}
+
+// gaps are the lines for each .kube whose deploy the gate does not hold, and each volume a new uid range would lock:
+// a pod with no livenessProbe or no io.containers.sdnotify: healthy reads pass when it cannot serve; and under
+// UserNS=auto, a volume that has data and no :U keeps the files of the uid range it had, which the next range cannot
+// write (Podman gives only an empty volume to the new range).
+func gaps(want map[string][]byte, owners map[string]engine.AppRef) ([]string, error) {
+	var out []string
+	for _, file := range kubes(want) {
+		g, err := gateOf(want, file)
+		if err != nil {
+			return nil, err
+		}
+		name := label(owners, file)
+		if !g.Gated() {
+			out = append(out, name+": no readiness gate; a deploy that cannot serve reads pass")
+		} else if g.Start != 0 && g.Start < g.Need() && hasKey(settings(want, file), "Service", "TimeoutStartSec") {
+			out = append(out, fmt.Sprintf("%s: TimeoutStartSec is %s, shorter than its probe needs (%s: initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds) + %s); systemd can end the start before the probe fails, and the reason is a timeout",
+				name, secs(g.Start), secs(g.Need()), secs(Margin)))
+		}
+		if g.UserNS == "auto" {
+			for _, c := range g.Claims {
+				if !c.U {
+					out = append(out, fmt.Sprintf("%s: volume %s at %s has no :U; a new uid range loses write access", name, c.Volume, c.Path))
+				}
+			}
+		}
+	}
+	return out, nil
+}

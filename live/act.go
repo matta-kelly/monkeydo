@@ -8,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/matta-kelly/monkeydo/lanes/containers"
+	"github.com/matta-kelly/monkeydo/node"
 	"github.com/matta-kelly/monkeydo/units"
 )
 
@@ -93,7 +95,16 @@ func (l Live) Restart(ctx context.Context, name, unit string, w units.Window) (A
 	}
 	defer unlock()
 	ctl := l.ctl(scope)
-	base, err := units.Restart(ctx, ctl, unit)
+	// a gated .kube's restart returns when its pod is healthy, which takes as long as its probe needs: as a tick gives it
+	rctx := ctx
+	lane := containers.Lane{Node: l.N}
+	if scope != Root {
+		lane.Account = scope
+	}
+	if limit := lane.RestartLimit(ctx, l.Src, unit); limit > 0 {
+		rctx = node.WithLimit(ctx, limit)
+	}
+	base, err := units.Restart(rctx, ctl, unit)
 	if err != nil {
 		return Acted{}, &Error{Outcome: "failed", Reason: fmt.Sprintf("restart %s: %v: read `monkeydo logs %s %s`", unit, err, scope, unit)}
 	}

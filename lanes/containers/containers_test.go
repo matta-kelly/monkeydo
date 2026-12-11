@@ -24,6 +24,10 @@ type sd struct {
 	started  map[string]bool // never-started units, and what was started
 	never    map[string]bool
 	stopped  []string
+	// a restart that fails (the unit never became ready), its Result, and the journal lines it leaves
+	restartErr map[string]bool // each fails once: the restart that puts the old files back holds
+	result     string
+	journal    string
 }
 
 func (s *sd) fileOf(u string) string {
@@ -54,13 +58,21 @@ func (s *sd) do(line string, _ []byte) (string, error, bool) {
 			return "Loading source unit file /x/web.container\nweb.container: unsupported key 'Bogus'", errors.New("exit status 1"), true
 		}
 		return "", nil, true
+	case f[0] == "journalctl":
+		return s.journal, nil, true
 	case f[0] != "systemctl":
 		return "", nil, false
 	case f[1] == "daemon-reload":
 		return "", nil, true
+	case f[1] == "restart" && s.restartErr[f[len(f)-1]]:
+		s.started[f[len(f)-1]] = true
+		delete(s.restartErr, f[len(f)-1])
+		return "Job for failed", errors.New("exit status 1"), true
 	case f[1] == "restart" || f[1] == "start":
 		s.started[f[len(f)-1]] = true
 		return "", nil, true
+	case f[1] == "show" && f[3] == "Result":
+		return s.result, nil, true
 	case f[1] == "stop" || f[1] == "disable":
 		s.stopped = append(s.stopped, f[len(f)-1])
 		return "", nil, true

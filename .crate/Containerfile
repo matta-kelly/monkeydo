@@ -1,4 +1,4 @@
-# monkeydo's dev image: Go at go.mod's version, and just. monkeydo has no modules beyond the standard library, so the
+# monkeydo's dev image: Go at go.mod's version, and just. monkeydo vendors its one module (vendor/), so the
 # image holds nothing of the checkout. crate runs each command as user 1000 with HOME=/home/node, so the image has that
 # user and its home, where Go keeps its caches. The standard library is built into that cache here, so a check, an
 # attempt and a person's workspace each start warm and build only the checkout. Built from the repo's root.

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/matta-kelly/monkeydo/node"
 	"github.com/matta-kelly/monkeydo/units"
@@ -23,6 +24,8 @@ type scope interface {
 	write(ctx context.Context, file string, data []byte) error
 	remove(ctx context.Context, file string) error
 	ctl() units.Ctl
+	// journal is the unit's journal since a time: its own lines, and systemd's and Podman's about it
+	journal(ctx context.Context, unit string, since time.Time) ([]string, error)
 }
 
 // scope is the system's folder, or the account's, or nil for an account not on the node yet.
@@ -48,6 +51,20 @@ type system struct {
 
 func (s system) path(file string) string { return filepath.Join(s.dir, file) }
 func (s system) ctl() units.Ctl          { return units.System(s.n) }
+
+func (s system) journal(ctx context.Context, unit string, since time.Time) ([]string, error) {
+	return journalLines(ctx, s.n, since, "--unit", unit)
+}
+
+// journalLines are the lines of the journal for a match since a time, as plain text.
+func journalLines(ctx context.Context, n node.Node, since time.Time, match ...string) ([]string, error) {
+	args := append([]string{"--no-pager", "--output", "cat", "--lines", fmt.Sprint(tailLines), "--since", since.Local().Format("2006-01-02 15:04:05")}, match...)
+	out, err := n.RunCmd(ctx, node.Cmd{Name: "journalctl", Args: args, Raw: true})
+	if err != nil {
+		return nil, err
+	}
+	return strings.Split(out, "\n"), nil
+}
 
 func (s system) list(context.Context) ([]string, error) {
 	return listed(s.dir, func(dir string) ([]fs.DirEntry, error) {
@@ -132,6 +149,12 @@ type account struct {
 
 func (a account) path(file string) string { return filepath.Join(a.dir, file) }
 func (a account) ctl() units.Ctl          { return units.Account(a.n, a.acct.Name) }
+
+// journal is the account's unit as a reader of another user's journal finds it: its own lines, or systemd's about it
+func (a account) journal(ctx context.Context, unit string, since time.Time) ([]string, error) {
+	uid := "_UID=" + a.acct.UID
+	return journalLines(ctx, a.n, since, uid, "_SYSTEMD_USER_UNIT="+unit, "+", uid, "USER_UNIT="+unit)
+}
 
 func (a account) as(ctx context.Context, stdin []byte, args ...string) (string, error) {
 	return a.acct.As(ctx, a.n, node.Cmd{Name: args[0], Args: args[1:], Stdin: stdin})

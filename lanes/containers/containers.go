@@ -25,12 +25,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/matta-kelly/monkeydo/engine"
 	"github.com/matta-kelly/monkeydo/node"
@@ -58,6 +60,10 @@ type Lane struct {
 	Account string   // "" is the system
 	Target  string   // the system's folder; default /etc/containers/systemd
 	Quadlet []string // the generator, first found on the node; default Podman's two places
+	// Warn is where the lane says each .kube whose deploy the gate does not hold (gaps), one line each tick; nil says nothing
+	Warn io.Writer
+	// RefuseUngated makes each of those lines a refusal: the scope changes nothing until git has every gate
+	RefuseUngated bool
 }
 
 // Name is "containers" for the system, "containers@<account>" for an account.
@@ -256,10 +262,40 @@ func (l Lane) install(ctx context.Context, src engine.Source) (map[string][]byte
 	if err != nil {
 		return nil, sc, nil, err
 	}
+	// a gated pod's probe sets how long its start may take: the lane adds what systemd's default lacks
+	if err := timeouts(want, owners); err != nil {
+		return nil, sc, nil, err
+	}
 	if len(want) == 0 {
 		return nil, sc, nil, fmt.Errorf("%s: %w", l.Name(), NothingToInstall)
 	}
 	return want, sc, owners, nil
+}
+
+// Gaps are the lines of what the render lacks of the readiness gate and of :U (see gaps), as a tick says them.
+func (l Lane) Gaps(ctx context.Context, src engine.Source) ([]string, error) {
+	want, _, owners, err := l.install(ctx, src)
+	if err != nil || want == nil {
+		return nil, err
+	}
+	return gaps(want, owners)
+}
+
+// RestartLimit is how long a restart of unit may run before monkeydo ends it: a gated .kube's unit is READY only when its
+// pod is healthy, which takes as long as its probe needs to fail. 0 is the node's own limit, for a unit that has no gate.
+func (l Lane) RestartLimit(ctx context.Context, src engine.Source, unit string) time.Duration {
+	want, _, _, err := l.install(ctx, src)
+	if err != nil {
+		return 0
+	}
+	for _, file := range kubes(want) {
+		if Unit(file) == unit {
+			if g, err := gateOf(want, file); err == nil && g.Gated() {
+				return g.Limit()
+			}
+		}
+	}
+	return 0
 }
 
 // Plan proves the render, then names each file to remove, then each to write, builds first and containers last, then
@@ -286,6 +322,18 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	if err := l.Validate(ctx, want); err != nil {
 		return nil, nil, err
 	}
+	lines, err := gaps(want, owners)
+	if err != nil {
+		return nil, nil, err
+	}
+	if l.RefuseUngated && len(lines) > 0 {
+		return nil, nil, fmt.Errorf("refused, since a deploy that cannot serve reads pass: %s", strings.Join(lines, "; "))
+	}
+	for _, line := range lines {
+		if l.Warn != nil {
+			fmt.Fprintf(l.Warn, "monkeydo: %s: warning: %s\n", l.Name(), line)
+		}
+	}
 
 	have, err := sc.list(ctx)
 	if err != nil {
@@ -305,6 +353,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	})
 	var paths []string
 	moved := map[string]bool{}
+	before := map[string]prior{} // what each moved file was, to put back
 	var same []string
 	for _, name := range names {
 		paths = append(paths, sc.path(name))
@@ -317,20 +366,25 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 			continue
 		}
 		moved[name] = true
+		before[name] = prior{data: data, had: ok}
 	}
 	for _, name := range names {
 		if moved[name] {
 			// a drop-in restarts its unit itself only when the unit's own file stays: one that moves restarts it after
 			restarts := !dropIn(name) || !moved[base(name)]
-			changes = append(changes, &change{sc: sc, w: l.Window, file: name, keep: true, data: want[name], restarts: restarts, job: units.Job(want[base(name)]), app: owner(owners, name)})
+			changes = append(changes, &change{sc: sc, w: l.Window, file: name, keep: true, data: want[name], restarts: restarts, job: units.Job(want[base(name)]), app: owner(owners, name), gate: gateFor(want, name)})
 		}
 	}
 	for _, name := range same {
 		if ext := filepath.Ext(name); dropIn(name) || (ext != ".container" && ext != ".kube") || units.Job(want[name]) {
 			continue
 		}
-		if uses(want[name], moved) {
-			changes = append(changes, &restart{sc: sc, w: l.Window, file: name, app: owner(owners, name)})
+		if used := uses(want[name], moved); len(used) > 0 {
+			back := map[string]prior{}
+			for _, u := range used {
+				back[u] = before[u]
+			}
+			changes = append(changes, &restart{sc: sc, w: l.Window, file: name, app: owner(owners, name), gate: gateFor(want, name), back: back})
 		} else if l.neverStarted(ctx, sc, Unit(name)) {
 			changes = append(changes, &start{sc: sc, file: name, app: owner(owners, name)})
 		}
@@ -372,19 +426,26 @@ func (l Lane) retire(ctx context.Context, owned []string) ([]engine.Change, []st
 	return l.removals(sc, have, nil), nil, nil
 }
 
-// uses says whether a unit's file names a file that moved this tick: a container's Image= a build, or a .kube's
+// uses are the files that moved this tick and that a unit's file names: a container's Image= a build, or a .kube's
 // Yaml= or ConfigMap= its YAML.
-func uses(file []byte, moved map[string]bool) bool {
+func uses(file []byte, moved map[string]bool) []string {
+	var out []string
 	for _, line := range strings.Split(string(file), "\n") {
 		key, v, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if !ok || !moved[v] {
 			continue
 		}
 		if (key == "Image" && strings.HasSuffix(v, ".build")) || ((key == "Yaml" || key == "ConfigMap") && data(v)) {
-			return true
+			out = append(out, v)
 		}
 	}
-	return false
+	return out
+}
+
+// prior is a file as it was on the node before the tick wrote it.
+type prior struct {
+	data []byte
+	had  bool
 }
 
 // Validate proves a render with Podman's generator, as the lane does before it changes anything. CI runs it with the
@@ -476,6 +537,7 @@ type change struct {
 	restarts bool // a written drop-in restarts its unit: its file does not move this tick
 	job      bool // its unit is a job, which its timer starts: never restarted here
 	app      *engine.AppRef
+	gate     Gate // of its .kube, when it is one
 }
 
 // restartsUnit is whether writing this path restarts its unit and watches it settle.
@@ -554,33 +616,61 @@ func (c *change) Healthy(ctx context.Context) error {
 	if !c.restartsUnit() {
 		return nil
 	}
-	return settle(ctx, c.sc.ctl(), Unit(c.file), c.w)
+	return settle(ctx, c.sc, Unit(c.file), c.w, c.gate)
 }
 
-func settle(ctx context.Context, ctl units.Ctl, u string, w units.Window) error {
-	base, err := units.Restart(ctx, ctl, u)
-	if err != nil {
-		return err
+// gateFor is the gate of the .kube a path is, or is a drop-in of: zero for any other file. Its YAML was read when the
+// render was proved, so an error here is a render that no longer reads, which has no gate.
+func gateFor(want map[string][]byte, file string) Gate {
+	file = base(file)
+	if filepath.Ext(file) != ".kube" {
+		return Gate{}
 	}
-	return units.Settle(ctx, ctl, u, base, w)
+	g, _ := gateOf(want, file)
+	return g
 }
 
-// restart restarts an unchanged container whose build changed: its file is git's, but its image is new.
+// restart restarts an unchanged container whose build or YAML changed: its file is git's, but its image or its YAML is
+// new. When it does not settle, the files it waited on are put back and it restarts on them.
 type restart struct {
 	sc   scope
 	w    units.Window
 	file string
 	app  *engine.AppRef
+	gate Gate
+	back map[string]prior // the files that moved for it, as they were
 }
 
 func (r *restart) Thing() string              { return r.sc.path(r.file) }
 func (r *restart) App() (engine.AppRef, bool) { return appRef(r.app) }
 func (r *restart) Owned() bool                { return true }
 func (r *restart) Fix(context.Context) (engine.Undo, error) {
-	return func(context.Context) error { return nil }, nil
+	return func(ctx context.Context) error {
+		var names []string
+		for name := range r.back {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			var err error
+			if p := r.back[name]; p.had {
+				err = r.sc.write(ctx, name, p.data)
+			} else {
+				err = r.sc.remove(ctx, name)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := r.sc.ctl()(ctx, "daemon-reload"); err != nil {
+			return err
+		}
+		_, err := r.sc.ctl()(ctx, "restart", Unit(r.file))
+		return err
+	}, nil
 }
 func (r *restart) Healthy(ctx context.Context) error {
-	return settle(ctx, r.sc.ctl(), Unit(r.file), r.w)
+	return settle(ctx, r.sc, Unit(r.file), r.w, r.gate)
 }
 
 // start starts a container's unit that is loaded and has never been active since boot: one whose start an earlier tick

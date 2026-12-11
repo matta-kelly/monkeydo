@@ -110,6 +110,72 @@ again on the next tick. It removes only what it wrote, never data: the account's
 networks stay, and an operator removes them by hand when the data is to go. The account itself stays while `accounts`
 lists it.
 
+### The readiness gate
+
+A deploy of an app is judged by its unit, so an app that cannot serve must fail its unit. Every app is a `.kube` pod. Quadlet
+makes a `.kube` unit `Type=notify`, and `podman kube play` turns each container's `livenessProbe` into a health check.
+The pod annotation `io.containers.sdnotify: healthy` holds the unit's READY until that check passes. So `systemctl restart`
+returns when the app serves, and fails when it never does: the lane rolls the change back (its files, then a restart on
+them) and the deploy is `fail`, with the reason in the event. A pod with no probe, or with no annotation, is READY as soon
+as it starts, and a deploy that cannot serve reads `pass`.
+
+Podman does not document the annotation. Its man pages (`podman-kube-play(1)` and `podman-systemd.unit(5)`, on docs.podman.io
+for the newest version and in the repository's `docs/source/markdown` at v5.4.2 and at main, and the man pages installed
+with 5.4.2) have no mention of `io.containers.sdnotify`. The nearest documented form is the `Notify=healthy` key of a
+`.container` file in `podman-systemd.unit(5)`, and a `[Kube]` section has no such key. The source is the reference:
+`sdNotifyAnnotation` in `pkg/domain/infra/abi/play.go` and `getSdNotifyMode` in `pkg/domain/infra/abi/play_utils.go`
+(podman 5.4.2). So the guard is a test, `TestRealPodGate`, which runs a real pod under rootless Podman and the user's
+systemd (`just check-podman`). It needs both, so crate's check container skips it: run it by hand when Podman is upgraded.
+
+What the gate does, by what the pod says:
+
+- The unit fails fast when the pod has `restartPolicy: Always` or `OnFailure`: Podman restarts an unhealthy container, and
+  the unit's start fails when its container stops before READY. With `restartPolicy: Never` (or none) nothing ends the
+  start but the unit's start timeout, so it fails after that timeout (90 seconds by default).
+- The reason of a gated unit that did not start is `<unit> did not become ready: its readiness probe did not pass within
+  <time>`, then the app's last lines from the unit's journal since the restart: the lines that say an error (error,
+  fatal, panic, exception, cannot, refused, denied, and the like), else the last lines, at most 4 lines and 220
+  characters, with systemd's and Podman's own lines left out. The whole reason keeps the contract's 500 characters. A
+  start that fails for another reason (an image that does not pull) is `<unit> failed to start (<what systemd said>)`,
+  with the same lines. `failed_check` is `containers:<file>` as before, and the app's line names its app and version.
+- A change of a `.kube`'s YAML (a new release of the app) restarts its unit, and puts the YAML back when the unit does
+  not become ready.
+
+How long a start may take. A probe takes `initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds)` to
+fail (Podman's start period, retries, interval and timeout, with Kubernetes's defaults of 10s, 3 and 1s where a field is
+not set). The start must outlast that, or systemd ends it first and the reason is a timeout, not the app's. The rule, for
+each gated pod:
+
+- the start needs that time and 30 seconds more (the image pull and the pod's creation are in the start);
+- systemd's default start timeout is 90 seconds, and Quadlet sets none. A pod that needs more gets a drop-in of the
+  lane's own, `<file>.kube.d/00-monkeydo-readiness.conf`, with `TimeoutStartSec=` set to what it needs. It sorts first, so
+  a drop-in of git's comes after it;
+- a `TimeoutStartSec=` of git's stands, whatever it is. When it is shorter than the pod needs, the tick says so, by app
+  and with both times, as one more of the lines below (systemd can end that start by its timeout, and the reason is then
+  the timeout's), and the restart is given that timeout and 15 seconds. `infinity` is given what the probe needs;
+- the restart command is given the unit's start timeout and 15 seconds, in place of the node's 60 seconds, so a long
+  start is ended by the unit's verdict and never by a limit of monkeydo's. The `restart` verb takes the same limit;
+- the settle window (10 seconds) starts after the restart returns, when the pod is already healthy, so it needs no change.
+
+A tick runs its lanes one after the other, under one lock. So a start that takes the probe's whole time (hearsay-bay's is
+1930 seconds, 32 minutes) keeps the lanes after it on that node waiting, and the node's next tick says `another tick is
+running`. Another node's tick is its own, and no other node waits. Only a pod that cannot serve takes that long: a pod that
+serves is READY at its first passing check. The node's timer for the tick must allow the longest start of an app the node
+runs (dazoo's `dazoo-sync.service` ends the tick at 300 seconds).
+
+Each tick also says, for every `.kube` the lane renders, what the gate lacks, one line each, in the tick's log:
+
+```
+monkeydo: containers: warning: <app>: no readiness gate; a deploy that cannot serve reads pass
+monkeydo: containers: warning: <app>: volume <name> at <path> has no :U; a new uid range loses write access
+```
+
+The first is for a pod with no `livenessProbe` in some container, or with no `io.containers.sdnotify: healthy` annotation.
+A third line is for a gated pod whose own `TimeoutStartSec=` is shorter than its probe needs. The second is for a pod under `UserNS=auto` (in its file or a drop-in) that mounts a `persistentVolumeClaim` whose
+`mountPath` has no `:U`: Podman gives a volume to a new uid range only while it is empty, so the next range cannot write
+the data. `monkeydo check` prints the same lines. One constant, `refuseUngated` in `cmd/monkeydo/main.go` (off), turns every
+line into a refusal: the scope changes nothing until git has every gate, every `:U` and every start timeout.
+
 Secret values are passed on stdin only, never in arguments or logs. In an account's home, monkeydo reads and writes only
 as that account.
 
@@ -168,6 +234,11 @@ A change lands through crate's merge queue on the server (`git land`). Each move
 (Conventional Commits) is tagged `v<x.y.z>` by crate, which builds the binary at that version (`Containerfile`) and
 publishes it as an OCI artifact, `ghcr.io/matta-kelly/monkeydo:<x.y.z>`, and prints its pin line, the pin a node takes
 in dazoo.
+
+`just check-podman` runs the real-pod tests (about 4 minutes). They need rootless Podman and the user's systemd, write the
+user's `~/.config/containers/systemd`, and refuse to run where another Quadlet is.
+
+The YAML of a `.kube` is read with `go.yaml.in/yaml/v3`, vendored in `vendor/`, so the build and the check reach no network.
 
 Code layout: `engine/` (the run and its record), `lanes/` (one package per lane), `units/` (restart and health checks
 for systemd units), `node/` (the only code that touches the host), `cmd/monkeydo/` (the command).
