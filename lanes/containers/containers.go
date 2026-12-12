@@ -63,6 +63,8 @@ type Lane struct {
 	Quadlet []string // the generator, first found on the node; default Podman's two places
 	// Warn is where the lane says each .kube whose deploy the gate does not hold (gaps), one line each tick; nil says nothing
 	Warn io.Writer
+	// Budget is the tick's time for restarts, shared by the containers lanes of the node; nil is no limit
+	Budget *Budget
 	// RefuseUngated makes each of those lines a refusal: the scope changes nothing until git has every gate
 	RefuseUngated bool
 }
@@ -377,27 +379,52 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 		moved[name] = true
 		before[name] = prior{data: data, had: ok}
 	}
+	// a unit is restarted once, after all its files are written (unitchange.go): its Quadlet file, its drop-ins, the YAML it
+	// plays; a build it uses is its own unit's, and is put back with it if the unit does not settle
+	var groups []engine.Change
+	handled := map[string]bool{}
+	grouped := map[string]bool{}
+	for _, main := range names {
+		if dropIn(main) || data(main) || !restarted[filepath.Ext(main)] || units.Job(want[main]) || held(main) {
+			continue
+		}
+		g := &unitChange{sc: sc, w: l.Window, file: main, app: owner(owners, main), gate: gateFor(want, main), budget: l.Budget,
+			write: map[string][]byte{}, back: map[string]prior{}}
+		if moved[main] {
+			g.write[main], g.back[main] = want[main], before[main]
+		}
+		for _, name := range names {
+			if moved[name] && dropIn(name) && base(name) == main {
+				g.write[name], g.back[name] = want[name], before[name]
+			}
+		}
+		for _, u := range uses(want[main], moved) {
+			g.back[u] = before[u]
+			if data(u) {
+				g.write[u] = want[u]
+			}
+		}
+		if len(g.back) == 0 {
+			continue
+		}
+		for name := range g.write {
+			handled[name] = true
+		}
+		grouped[main] = true
+		groups = append(groups, g)
+	}
+	// what moves for no unit that restarts is written, and nothing is restarted for it
 	for _, name := range names {
-		if moved[name] {
-			// a drop-in restarts its unit itself only when the unit's own file stays: one that moves restarts it after
-			restarts := !dropIn(name) || !moved[base(name)]
-			changes = append(changes, &change{sc: sc, w: l.Window, file: name, keep: true, data: want[name], restarts: restarts, job: units.Job(want[base(name)]), app: owner(owners, name), gate: gateFor(want, name), held: held(name)})
+		if moved[name] && !handled[name] {
+			changes = append(changes, &change{sc: sc, w: l.Window, file: name, keep: true, data: want[name], app: owner(owners, name), held: held(name)})
 		}
 	}
+	changes = append(changes, groups...)
 	for _, name := range same {
-		if ext := filepath.Ext(name); dropIn(name) || (ext != ".container" && ext != ".kube") || units.Job(want[name]) {
+		if ext := filepath.Ext(name); dropIn(name) || (ext != ".container" && ext != ".kube") || units.Job(want[name]) || held(name) || grouped[name] {
 			continue
 		}
-		if held(name) {
-			continue
-		}
-		if used := uses(want[name], moved); len(used) > 0 {
-			back := map[string]prior{}
-			for _, u := range used {
-				back[u] = before[u]
-			}
-			changes = append(changes, &restart{sc: sc, w: l.Window, file: name, app: owner(owners, name), gate: gateFor(want, name), back: back})
-		} else if l.neverStarted(ctx, sc, Unit(name)) {
+		if l.neverStarted(ctx, sc, Unit(name)) {
 			changes = append(changes, &start{sc: sc, file: name, app: owner(owners, name)})
 		}
 	}
@@ -641,49 +668,6 @@ func gateFor(want map[string][]byte, file string) Gate {
 	}
 	g, _ := gateOf(want, file)
 	return g
-}
-
-// restart restarts an unchanged container whose build or YAML changed: its file is git's, but its image or its YAML is
-// new. When it does not settle, the files it waited on are put back and it restarts on them.
-type restart struct {
-	sc   scope
-	w    units.Window
-	file string
-	app  *engine.AppRef
-	gate Gate
-	back map[string]prior // the files that moved for it, as they were
-}
-
-func (r *restart) Thing() string              { return r.sc.path(r.file) }
-func (r *restart) App() (engine.AppRef, bool) { return appRef(r.app) }
-func (r *restart) Owned() bool                { return true }
-func (r *restart) Fix(context.Context) (engine.Undo, error) {
-	return func(ctx context.Context) error {
-		var names []string
-		for name := range r.back {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			var err error
-			if p := r.back[name]; p.had {
-				err = r.sc.write(ctx, name, p.data)
-			} else {
-				err = r.sc.remove(ctx, name)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		if _, err := r.sc.ctl()(ctx, "daemon-reload"); err != nil {
-			return err
-		}
-		_, err := r.sc.ctl()(ctx, "restart", Unit(r.file))
-		return err
-	}, nil
-}
-func (r *restart) Healthy(ctx context.Context) error {
-	return settle(ctx, r.sc, Unit(r.file), r.w, r.gate)
 }
 
 // start starts a container's unit that is loaded and has never been active since boot: one whose start an earlier tick

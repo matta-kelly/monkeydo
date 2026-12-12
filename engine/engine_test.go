@@ -243,3 +243,30 @@ func (l *anyLane) Name() string { return l.name }
 func (l *anyLane) Plan(context.Context, Source, []string) ([]Change, []string, error) {
 	return l.changes, nil, nil
 }
+
+func TestAChangeLeftForTheNextTickIsNoFailureAndStaysAsItWas(t *testing.T) {
+	good := &fakeChange{thing: "/etc/a", owned: true}
+	late := &fakeChange{thing: "/etc/b", owned: true, fixErr: Deferred{Why: "b may need 20s and the tick has 5s left"}}
+	lane := &fakeLane{name: "containers", changes: []*fakeChange{good, late}, want: []string{"/etc/a", "/etc/b"}}
+	rec := newRecord(t)
+	var log bytes.Buffer
+
+	res := Run(context.Background(), Source{}, []Lane{lane}, rec, &log)
+
+	if !res.OK() || len(res.Failed) != 0 || len(res.Applied) != 1 {
+		t.Fatalf("ok %v, failed %v, applied %d", res.OK(), res.Failed, len(res.Applied))
+	}
+	if !reflect.DeepEqual(res.Left, []Left{{Lane: "containers", Thing: "/etc/b", Why: "b may need 20s and the tick has 5s left"}}) {
+		t.Fatalf("left %+v", res.Left)
+	}
+	// it is not the lane's yet: a thing that was not owned before stays out of the record
+	if !reflect.DeepEqual(rec.Owned("containers"), []string{"/etc/a"}) || late.undone {
+		t.Fatalf("owned %v, undone %v", rec.Owned("containers"), late.undone)
+	}
+	if !strings.Contains(log.String(), "/etc/b: left for the next tick: b may need 20s") || strings.Contains(log.String(), "could not change it") {
+		t.Fatalf("log:\n%s", log.String())
+	}
+	if tick := res.Tick(time.Now(), "v", "r"); !tick.OK || len(tick.Left) != 1 {
+		t.Fatalf("tick %+v", tick)
+	}
+}

@@ -19,6 +19,8 @@ type Tick struct {
 	// Releases are the releases the node holds after the tick, each with the source commit its artifact names, so one
 	// change is traced from the push to what runs.
 	Releases []ReleaseStatus `json:"releases,omitempty"`
+	// Left are the changes the tick left for the next one, for want of time: the tick is no failure for them
+	Left []Left `json:"left,omitempty"`
 }
 
 // ReleaseStatus is one release the node holds: its app and build as git names them, the digest it was installed from,
@@ -43,7 +45,7 @@ type TickLane struct {
 
 // Tick is the result as the status a tick leaves.
 func (r Result) Tick(at time.Time, version, rev string) Tick {
-	t := Tick{At: at, Version: version, Rev: rev, OK: r.OK(), Lanes: []TickLane{}, Releases: r.Releases}
+	t := Tick{At: at, Version: version, Rev: rev, OK: r.OK(), Lanes: []TickLane{}, Releases: r.Releases, Left: r.Left}
 	for _, lane := range r.Lanes {
 		t.Lanes = append(t.Lanes, TickLane{Lane: lane, OK: len(r.Failed[lane]) == 0, Failed: r.Failed[lane]})
 	}

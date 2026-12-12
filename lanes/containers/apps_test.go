@@ -262,7 +262,7 @@ func TestAFailedAppUnitNamesItsAppAndAnUnchangedAppsFilesNameNone(t *testing.T) 
 			named[filepath.Base(a.Thing)] = a.App + "@" + a.Version
 		}
 	}
-	if named["node.conf"] != "shop@sha-1" || named["web.container"] != "@" {
+	if named["shop.container"] != "shop@sha-1" || named["web.container"] != "@" {
 		t.Fatalf("each change's app: %v", named)
 	}
 	var shop []engine.Event
@@ -271,7 +271,7 @@ func TestAFailedAppUnitNamesItsAppAndAnUnchangedAppsFilesNameNone(t *testing.T) 
 			shop = append(shop, e)
 		}
 	}
-	if len(shop) != 1 || shop[0].App != "shop" || shop[0].Version != "sha-1" || shop[0].Verdict != "fail" || !strings.Contains(shop[0].FailedCheck, "shop.container.d/node.conf") {
+	if len(shop) != 1 || shop[0].App != "shop" || shop[0].Version != "sha-1" || shop[0].Verdict != "fail" || !strings.HasSuffix(shop[0].FailedCheck, "shop.container") {
 		t.Fatalf("the app's line: %+v", shop)
 	}
 }

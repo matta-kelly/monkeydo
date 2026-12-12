@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -46,6 +47,12 @@ type AppChange interface {
 	App() (ref AppRef, ok bool)
 }
 
+// Deferred is what a change's Fix returns when the change is left for the next tick for want of time: nothing was
+// changed, and it is no failure. The thing stays as it was, and the tick says what it left.
+type Deferred struct{ Why string }
+
+func (d Deferred) Error() string { return d.Why }
+
 // A Lane is one kind of thing a node has.
 type Lane interface {
 	Name() string
@@ -70,6 +77,15 @@ type Result struct {
 	Releases []ReleaseStatus
 	// Applied is each change the tick tried, in order, with how long it took: the events of a deploy come from it
 	Applied []Applied
+	// Left are the changes the tick left for the next one, for want of time
+	Left []Left
+}
+
+// Left is a change a tick did not make, because it had no time for it, and why.
+type Left struct {
+	Lane  string `json:"lane"`
+	Thing string `json:"thing"`
+	Why   string `json:"why"`
 }
 
 // Applied is one change the tick tried: its lane and thing, the app release it belongs to when it does (AppChange),
@@ -122,7 +138,17 @@ func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writ
 		changed := map[string]bool{}
 		for _, c := range changes {
 			start := time.Now()
-			f := apply(ctx, name, c, log)
+			f, left := apply(ctx, name, c, log)
+			if left != nil {
+				fmt.Fprintf(log, "monkeydo: %s: %s: left for the next tick: %s\n", name, c.Thing(), left.Why)
+				res.Left = append(res.Left, Left{Lane: name, Thing: c.Thing(), Why: left.Why})
+				if was[c.Thing()] {
+					owned[c.Thing()] = true
+				} else {
+					delete(owned, c.Thing())
+				}
+				continue
+			}
 			ap := Applied{Lane: name, Thing: c.Thing(), End: time.Now(), Took: time.Since(start), Failure: f}
 			if r, ok := c.(AppChange); ok {
 				if ref, ok := r.App(); ok {
@@ -157,8 +183,12 @@ func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writ
 
 // apply takes one change through fix and health, and puts it back when health fails. It returns the failure, or nil
 // when the change holds.
-func apply(ctx context.Context, lane string, c Change, log io.Writer) *Failure {
+func apply(ctx context.Context, lane string, c Change, log io.Writer) (*Failure, *Deferred) {
 	undo, err := c.Fix(ctx)
+	var left Deferred
+	if errors.As(err, &left) {
+		return nil, &left
+	}
 	if err != nil {
 		fmt.Fprintf(log, "monkeydo: %s: %s: could not change it, left as it was: %v\n", lane, c.Thing(), err)
 		f := &Failure{Thing: c.Thing(), Step: "fix", Reason: err.Error()}
@@ -168,7 +198,7 @@ func apply(ctx context.Context, lane string, c Change, log io.Writer) *Failure {
 				f.Step, f.Reason = "rollback", fmt.Sprintf("%v; then could not put it back: %v", err, uerr)
 			}
 		}
-		return f
+		return f, nil
 	}
 	if err := c.Healthy(ctx); err != nil {
 		fmt.Fprintf(log, "monkeydo: %s: %s: unhealthy, rolling back: %v\n", lane, c.Thing(), err)
@@ -179,10 +209,10 @@ func apply(ctx context.Context, lane string, c Change, log io.Writer) *Failure {
 		} else {
 			fmt.Fprintf(log, "monkeydo: %s: %s: rolled back\n", lane, c.Thing())
 		}
-		return f
+		return f, nil
 	}
 	fmt.Fprintf(log, "monkeydo: %s: %s: ok\n", lane, c.Thing())
-	return nil
+	return nil, nil
 }
 
 func set(xs []string) map[string]bool {

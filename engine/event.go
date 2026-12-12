@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -99,6 +100,16 @@ func (r Result) Events(f TickFacts) []Event {
 	}
 	if first != nil {
 		total.FailedCheck, total.Reason, total.LogRef = firstCheck, first.account(firstCheck, n-1), f.LogRef
+	} else if len(r.Left) > 0 {
+		// a tick that left changes for the next one is a pass, and says what it left
+		var things []string
+		for _, l := range r.Left {
+			things = append(things, filepath.Base(l.Thing))
+		}
+		total.Reason = fmt.Sprintf("%d changes left for the next tick, for want of time (the tick's limit): %s", len(r.Left), strings.Join(things, ", "))
+		if rs := []rune(total.Reason); len(rs) > reasonMax {
+			total.Reason = string(rs[:reasonMax-3]) + "..."
+		}
 	}
 	return append(out, total)
 }

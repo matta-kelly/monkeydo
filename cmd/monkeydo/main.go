@@ -40,6 +40,7 @@ const refuseUngated = false
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	began := time.Now()
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, "usage: monkeydo run|check|pins|status|ps|logs|restart|rm|selftest|version|help [flags] (monkeydo help)")
 		return 2
@@ -173,9 +174,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var output bytes.Buffer
 	tickLog := io.MultiWriter(stdout, &output)
 	n := node.Real{Root: *root}
+	// the tick's time for restarts: what dazoo-sync.service gives it, less what the rest of the tick needs
+	budget := containers.TickBudget(src, began)
 	known := map[string]engine.Lane{"files": files.Lane{Node: n, Window: units.Default}, "packages": packages.Lane{Node: n}, "releases": releases.Lane{Node: n},
 		"accounts": accounts.Lane{Node: n}, "units": unitlane.Lane{Node: n, Window: units.Default},
-		"secrets": secrets.Lane{Node: n, Window: units.Default}, "containers": containers.Lane{Node: n, Window: units.Default, Warn: tickLog, RefuseUngated: refuseUngated}}
+		"secrets": secrets.Lane{Node: n, Window: units.Default}, "containers": containers.Lane{Node: n, Window: units.Default, Warn: tickLog, RefuseUngated: refuseUngated, Budget: budget}}
 	names := strings.Split(*laneList, ",")
 	for i, name := range names {
 		names[i] = strings.TrimSpace(name)
@@ -213,7 +216,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			// then each account's Quadlets, each its own lane: an account with a folder in git, and one whose folder
 			// left git while the record holds what its lane made
 			for _, a := range containers.Scopes(src, rec.Lanes()) {
-				lanes = append(lanes, containers.Lane{Node: n, Window: units.Default, Account: a, Warn: tickLog, RefuseUngated: refuseUngated})
+				lanes = append(lanes, containers.Lane{Node: n, Window: units.Default, Account: a, Warn: tickLog, RefuseUngated: refuseUngated, Budget: budget})
 			}
 		}
 	}

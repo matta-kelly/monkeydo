@@ -176,7 +176,7 @@ What the gate does, by what the pod says:
   start that fails for another reason (an image that does not pull) is `<unit> failed to start (<what systemd said>)`,
   with the same lines. `failed_check` is `containers:<file>` as before, and the app's line names its app and version.
 - A change of a `.kube`'s YAML (a new release of the app) restarts its unit, and puts the YAML back when the unit does
-  not become ready.
+  not become ready. Whatever moved for a unit in one tick restarts it once (below).
 
 How long a start may take. A probe takes `initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds)` to
 fail (Podman's start period, retries, interval and timeout, with Kubernetes's defaults of 10s, 3 and 1s where a field is
@@ -201,6 +201,25 @@ each gated pod:
   ends at its timeout is then stopped, which takes the containers' grace and more, and the unit's verdict comes before any
   limit of monkeydo's. The `restart` verb takes the same limit;
 - the settle window (10 seconds) starts after the restart returns, when the pod is already healthy, so it needs no change.
+
+A unit is restarted once in a tick, after all its files are written: its Quadlet file, its drop-ins (the lane's own readiness
+drop-in among them) and the YAML it plays. Each start of a gated app waits for its probe, so a restart for each file would
+double the time of a tick that touches several apps. If the unit does not settle, every file of it is put back as it was and
+the unit restarts on them: one failure, named by the unit's Quadlet file, with the reason and the event as before. A build a
+container uses is its own unit's change, and is put back with the container.
+
+The tick has the time `dazoo-sync.service` gives it (300 seconds, read from the checkout as for the probe rule), less 30
+seconds for the rest of the tick. Before it writes a unit's files, the lane asks whether the unit may start in what is left:
+a gated pod may need its start timeout and the stop that follows a start that ends at it, any other unit about 30 seconds. A
+unit that may not fit is left, files and all, for the next tick, which finds it as it was. The tick is no failure for it:
+
+```
+monkeydo: containers: /etc/containers/systemd/board.kube: left for the next tick: board.service may need 2m33s to start and the tick has 1m12s left
+```
+
+Its total line is a pass whose `reason` says what it left (`2 changes left for the next tick, for want of time (the tick's
+limit): a.kube, b.kube`), `tick.json` has them in `left`, and the next tick deploys them. The first unit of a tick always runs: a
+unit that alone needs more than the tick has is the probe rule's to warn of, and never deploying it would be worse.
 
 A tick runs its lanes one after the other, under one lock. So a start that takes the probe's whole time (hearsay-bay's is
 1930 seconds, 32 minutes) keeps the lanes after it on that node waiting, and the node's next tick says `another tick is
