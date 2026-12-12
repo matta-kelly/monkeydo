@@ -547,16 +547,24 @@ func TestANodeWithNoReleasesFolderIsAnErrorAndRemovesNothing(t *testing.T) {
 	}
 }
 
-func TestAReleasesFileThatIsStillOneFileIsReadAsBefore(t *testing.T) {
+func TestAReleasesThatIsOneFileIsAnErrorAndRemovesNothing(t *testing.T) {
 	w := newWorld(t)
-	p := filepath.Join(w.checkout, "nodes", "mutable", "n", "releases")
-	os.MkdirAll(filepath.Dir(p), 0o755)
-	os.WriteFile(p, []byte("# crate\n"+w.crate("v3.4.0")), 0o644)
-	if got, err := w.read(); err != nil || len(got) != 1 {
-		t.Fatalf("%+v, %v", got, err)
+	w.list(w.crate("v3.4.0"))
+	if res := w.tick(); !res.OK() {
+		t.Fatalf("setup: %s", w.log.String())
 	}
-	os.WriteFile(p, []byte(w.crate("v3.4.0")+w.crate("v3.5.0")), 0o644)
-	if _, err := w.read(); err == nil || !strings.Contains(err.Error(), "listed twice") {
-		t.Fatalf("a name twice in the file: %v", err)
+	p := filepath.Join(w.checkout, "nodes", "mutable", "n", "releases")
+	os.RemoveAll(p)
+	os.WriteFile(p, []byte("# crate\n"+w.crate("v3.4.0")), 0o644)
+	calls := len(w.node.Calls())
+	res := w.tick()
+	if res.OK() || len(w.node.Calls()) != calls {
+		t.Fatalf("ok %v, calls %v", res.OK(), w.node.Calls()[calls:])
+	}
+	if _, err := os.Stat(w.at("crate")); err != nil || !reflect.DeepEqual(w.rec.Owned("releases"), []string{"crate"}) {
+		t.Fatalf("a file removed a release: %v, owned %v", err, w.rec.Owned("releases"))
+	}
+	if _, err := w.read(); err == nil || !strings.Contains(err.Error(), "not a folder") {
+		t.Fatalf("read: %v", err)
 	}
 }

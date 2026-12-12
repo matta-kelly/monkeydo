@@ -57,8 +57,7 @@ A node's releases are a folder, a file for each release, named as the release: i
 must equal the file name, and a file holds one line, no more and no fewer. Anything in the folder that is not a plain
 release file (a folder, a link, a hidden file, a name that is not a release name) is an error, as is a program
 two releases both link. A node whose lanes name `releases` and has no folder is an error, never
-"no releases": an empty list would read as every app having left git, and the lane would remove them all. (A `releases`
-that is still one file is read as before, until every node has its folder.)
+"no releases": an empty list would read as every app having left git, and the lane would remove them all. A `releases` that is one file is an error too.
 
 A release is proved by its digest before it is unpacked, and an archive path or link that leaves its folder is refused.
 The version before stays as `prev`, so a program still running from it keeps its files; older versions are removed.

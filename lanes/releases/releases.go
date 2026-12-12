@@ -27,7 +27,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/matta-kelly/monkeydo/engine"
@@ -84,9 +83,7 @@ func (l Lane) paths() Lane {
 // release, named as the release, with its comment and its one line. A node whose lanes name releases and has no folder
 // is an error, never no releases: an empty list reads as every app having left git, and the lane would remove them all.
 // Anything in the folder that is not a plain release file is an error, never skipped.
-//
-// Until every node has its folder, a releases that is still one file is read as before (readFile). That reader leaves
-// with the last node that needed it.
+// The old one-file list is not read: a file where the folder belongs is an error too.
 func Read(src engine.Source) ([]Release, error) {
 	path := filepath.Join(src.Checkout, "nodes", src.Node, "releases")
 	info, err := os.Lstat(path)
@@ -96,11 +93,8 @@ func Read(src engine.Source) ([]Release, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode().IsRegular() {
-		return readFile(path)
-	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("releases: nodes/%s/releases is neither a folder nor a file", src.Node)
+		return nil, fmt.Errorf("releases: nodes/%s/releases is not a folder: a node's releases are a file for each release in it", src.Node)
 	}
 	entries, err := os.ReadDir(path)
 	if err != nil {
@@ -132,28 +126,6 @@ func Read(src engine.Source) ([]Release, error) {
 		out = append(out, rels[0])
 	}
 	return out, nil // ReadDir sorts by name, and a release's name is its file's
-}
-
-// readFile reads a releases that is one file, a line for each release. A name twice is an error.
-func readFile(path string) ([]Release, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	out, err := parse(f, map[string]string{})
-	if err != nil {
-		return nil, err
-	}
-	seen := map[string]bool{}
-	for _, r := range out {
-		if seen[r.Name] {
-			return nil, fmt.Errorf("releases: %s is listed twice", r.Name)
-		}
-		seen[r.Name] = true
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
 }
 
 // parse reads the release lines of one file, each checked. programs holds each program a release links, across the
