@@ -30,7 +30,7 @@ var (
 	bookkeeping = regexp.MustCompile(`^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d[.\d]* [-+]\d{4} \S+ m=\+[\d.]+ (container|pod|image|volume|network|system) \S+ |` +
 		`(Starting|Started|Stopping|Stopped|Stop|Failed to start|Failed with result|Main process exited|Killing process|Job for) |` +
 		`\S+\.service: |(Pods|Containers|Secrets|Volumes) (stopped|removed):|[0-9a-f]{12,64}$|` +
-		`time="[^"]+" level=(warning|info) |Error: waiting for sd-notify proxy|\s+at\s|\s*File "|Traceback|goroutine \d+|\s*$)`)
+		`time="[^"]+" level=(warning|info) |.*/sys/fs/cgroup/|Error: waiting for sd-notify proxy|\s+at\s|\s*File "|Traceback|goroutine \d+|\s*$)`)
 	// a line that says something failed
 	failing = regexp.MustCompile(`(?i)\b(error|fatal|panic|exception|failed|failure|cannot|can't|could not|refused|denied|unable|no such|not found|traceback|killed|oom)\b`)
 )

@@ -48,6 +48,9 @@ const (
 	CaseGateFails        = "gate-fails-rolls-back"
 	CaseUngatedWarns     = "ungated-reads-pass-with-warning"
 	CaseGateRecovers     = "gate-recovers"
+	CaseProbeFails       = "probe-fails-after-ready-keeps-the-app"
+	CaseCrashRestarts    = "crash-after-ready-comes-back-by-systemd"
+	CaseAlwaysKills      = "restart-always-kills-the-app"
 	CaseSlowStartDropIn  = "slow-start-gets-timeout-drop-in"
 	CaseCleanup          = "cleanup"
 	CaseSetup            = "setup"
@@ -83,7 +86,7 @@ kind: Pod
 metadata:
   name: %s
 %sspec:
-  restartPolicy: Always
+  restartPolicy: Never
   containers:
     - name: app
       image: %s
@@ -92,6 +95,30 @@ metadata:
         exec: { command: %s }
         periodSeconds: 2
 `, name, annotation, image, say, cmd)
+}
+
+// selfTestWorkPod is a Pod that serves from its start, whose probe the self-test then breaks from outside: /bad makes
+// the check fail, and /hang makes it run past its timeout, which Podman says as its own error (exit 125) and not as the
+// check's. policy is the pod's restartPolicy.
+func selfTestWorkPod(name, image, policy string) string {
+	return fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  annotations:
+    io.containers.sdnotify: healthy
+spec:
+  restartPolicy: %s
+  containers:
+    - name: app
+      image: %s
+      command: ["sh", "-c", "touch /ok; echo app is up >&2; sleep 600"]
+      livenessProbe:
+        exec: { command: ["sh", "-c", "test -f /ok && { [ ! -f /hang ] || sleep 8; } && test ! -f /bad"] }
+        periodSeconds: 2
+        timeoutSeconds: 2
+        failureThreshold: 3
+`, name, policy, image)
 }
 
 // selfTestSlowPod is a Pod whose app is ready at 95s, past systemd's start timeout of 90s, with a start period of 100s.
@@ -103,7 +130,7 @@ metadata:
   annotations:
     io.containers.sdnotify: healthy
 spec:
-  restartPolicy: Always
+  restartPolicy: Never
   containers:
     - name: app
       image: %s
@@ -180,7 +207,7 @@ func SelfTest(ctx context.Context, c SelfTestConfig) ([]Case, error) {
 
 	app := fmt.Sprintf("mdst%d", os.Getpid())
 	unit := app + ".service"
-	t.deploy(app)
+	t.deploy(app, "")
 	defer t.remove(app)
 	var good string
 	run(CaseGatePasses, func() error {
@@ -229,8 +256,79 @@ func SelfTest(ctx context.Context, c SelfTestConfig) ([]Case, error) {
 	})
 	t.remove(app)
 
+	// the gate holds a start and never acts on a running app: the probe may fail as often as it likes, and the app stays
+	probe := app + "probe"
+	t.deploy(probe, "")
+	run(CaseProbeFails, func() error {
+		t.release(probe, selfTestWorkPod(probe, t.image, "Never"))
+		if res := t.tick(probe); !res.OK() || !t.active(probe+".service") {
+			return fmt.Errorf("the pod did not start: %v (the log: %s)", res.Failed, strings.TrimSpace(t.said.String()))
+		}
+		ctr := probe + "-app"
+		// the check fails, far more often than its failureThreshold of 3
+		t.podman("exec", ctr, "touch", "/bad")
+		time.Sleep(30 * time.Second)
+		if err := t.stillRuns(probe, ctr, 6); err != nil {
+			return fmt.Errorf("after a probe that fails: %v", err)
+		}
+		// the check cannot run: it passes its timeout, which Podman says with its own exit status (125), not the check's
+		t.podman("exec", ctr, "rm", "-f", "/bad")
+		t.podman("exec", ctr, "touch", "/hang")
+		// a check that runs past its timeout (2s) is counted when it ends, 8 seconds in, and one runs at a time
+		time.Sleep(45 * time.Second)
+		if err := t.stillRuns(probe, ctr, 3); err != nil {
+			return fmt.Errorf("after a probe that cannot run: %v", err)
+		}
+		if log, _ := t.podman("inspect", ctr, "--format", "{{json .State.Health.Log}}"); !strings.Contains(log, `"ExitCode":-1`) {
+			return fmt.Errorf("the check did not pass its timeout (the health log has no exit -1): %s", log)
+		}
+		return nil
+	})
+	t.remove(probe)
+
+	// a pod that stops comes back through systemd, and stays inside the start limit
+	crash := app + "crash"
+	t.deploy(crash, "")
+	run(CaseCrashRestarts, func() error {
+		t.release(crash, selfTestWorkPod(crash, t.image, "Never"))
+		if res := t.tick(crash); !res.OK() || !t.active(crash+".service") {
+			return fmt.Errorf("the pod did not start: %v", res.Failed)
+		}
+		ctr := crash + "-app"
+		t.podman("kill", ctr)
+		if !t.waitFor(2*time.Minute, func() bool {
+			health, _ := t.podman("inspect", ctr, "--format", "{{.State.Health.Status}}")
+			return t.active(crash+".service") && strings.TrimSpace(health) == "healthy" && t.show(crash+".service", "NRestarts") != "0"
+		}) {
+			return fmt.Errorf("the pod did not come back: unit active %v, restarts %s, result %s", t.active(crash+".service"), t.show(crash+".service", "NRestarts"), t.show(crash+".service", "Result"))
+		}
+		return nil
+	})
+	t.remove(crash)
+
+	// what the gate replaces: with restartPolicy Always, Podman restarts the container whose probe fails, and the pod
+	// goes down with it. git says Restart=no, so the lane sets no restarts of its own and the unit is as an app's was
+	always := app + "always"
+	t.deploy(always, "[Service]\nRestart=no\n")
+	run(CaseAlwaysKills, func() error {
+		t.release(always, selfTestWorkPod(always, t.image, "Always"))
+		res := t.tick(always)
+		if !res.OK() || !t.active(always+".service") {
+			return fmt.Errorf("the pod did not start: %v", res.Failed)
+		}
+		if !strings.Contains(t.said.String(), "podman restarts a container whose probe fails, so a slow spell kills the app") {
+			return fmt.Errorf("the lane did not say why restartPolicy Always is a risk: %q", t.said.String())
+		}
+		t.podman("exec", always+"-app", "touch", "/bad")
+		if !t.waitFor(2*time.Minute, func() bool { return !t.active(always + ".service") }) {
+			return fmt.Errorf("restartPolicy Always no longer takes the app down when its probe fails: the unit is still active")
+		}
+		return nil
+	})
+	t.remove(always)
+
 	slow := app + "slow"
-	t.deploy(slow)
+	t.deploy(slow, "")
 	defer t.remove(slow)
 	run(CaseSlowStartDropIn, func() error {
 		t.release(slow, selfTestSlowPod(slow, t.image))
@@ -260,12 +358,15 @@ func SelfTest(ctx context.Context, c SelfTestConfig) ([]Case, error) {
 }
 
 // deploy puts an app in git and its release on the node: its drop-in, and a release of its .kube that plays app.yaml.
-func (t *selfTest) deploy(app string) {
+func (t *selfTest) deploy(app, dropIn string) {
 	put := func(path, data string) {
 		os.MkdirAll(filepath.Dir(path), 0o755)
 		os.WriteFile(path, []byte(data), 0o644)
 	}
-	put(filepath.Join(t.checkout, "nodes", "mutable", "n", "users", t.acct.Name, "apps", app, app+".kube.d", "node.conf"), "[Service]\nEnvironment=MDST=1\n")
+	if dropIn == "" {
+		dropIn = "[Service]\nEnvironment=MDST=1\n"
+	}
+	put(filepath.Join(t.checkout, "nodes", "mutable", "n", "users", t.acct.Name, "apps", app, app+".kube.d", "node.conf"), dropIn)
 	cur := filepath.Join(t.releases, app, "v1")
 	os.MkdirAll(cur, 0o755)
 	os.Remove(filepath.Join(t.releases, app, "current"))
@@ -312,4 +413,46 @@ func (t *selfTest) remove(app string) {
 	l := Lane{Node: t.n, Window: units.Window{For: selfTestWindow, Step: time.Second}, Account: t.acct.Name}
 	engine.Run(t.ctx, engine.Source{Checkout: t.checkout, Node: "mutable/n"}, []engine.Lane{l}, t.rec, io.Discard)
 	t.acct.As(t.ctx, t.n, node.Cmd{Name: "podman", Args: []string{"pod", "rm", "-f", app}})
+}
+
+// podman runs podman as the account.
+func (t *selfTest) podman(args ...string) (string, error) {
+	return t.acct.As(t.ctx, t.n, node.Cmd{Name: "podman", Args: args})
+}
+
+// show is a property of a unit of the account's systemd.
+func (t *selfTest) show(unit, prop string) string {
+	out, _ := units.Account(t.n, t.acct.Name)(t.ctx, "show", "-p", prop, "--value", unit)
+	return strings.TrimSpace(out)
+}
+
+// waitFor is whether cond holds within d, looked at every 3 seconds.
+func (t *selfTest) waitFor(d time.Duration, cond func() bool) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(3 * time.Second) {
+		if cond() {
+			return true
+		}
+	}
+	return cond()
+}
+
+// stillRuns is whether a pod's app runs on, its unit is active and has not restarted, and the container says it is
+// unhealthy with a streak of at least failing failed checks: the check marks the container, and acts on nothing.
+func (t *selfTest) stillRuns(app, container string, failing int) error {
+	out, err := t.podman("inspect", container, "--format", "{{.State.Health.Status}} {{.State.Status}} {{.State.Health.FailingStreak}}")
+	f := strings.Fields(out)
+	if err != nil || len(f) != 3 {
+		return fmt.Errorf("the container is not there: %v %s", err, out)
+	}
+	streak := 0
+	fmt.Sscan(f[2], &streak)
+	switch {
+	case f[1] != "running":
+		return fmt.Errorf("the app is %s", f[1])
+	case !t.active(app+".service") || t.show(app+".service", "NRestarts") != "0":
+		return fmt.Errorf("the unit is active %v and restarted %s times", t.active(app+".service"), t.show(app+".service", "NRestarts"))
+	case f[0] != "unhealthy" || streak < failing:
+		return fmt.Errorf("the container is %s with %d failed checks, not unhealthy with %d", f[0], streak, failing)
+	}
+	return nil
 }

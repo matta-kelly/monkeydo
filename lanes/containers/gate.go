@@ -18,7 +18,8 @@ import (
 
 // The readiness gate. An app is a .kube, and a deploy of it is judged by its unit: Quadlet makes a .kube's unit
 // Type=notify, and the pod annotation io.containers.sdnotify: healthy makes `podman kube play` send READY only when
-// the pod's containers pass the health check that podman builds from each livenessProbe. So `systemctl restart`
+// the pod's containers pass the health check that podman builds from each livenessProbe (the field it reads: here it is a
+// readiness probe, which podman has no field for). So `systemctl restart`
 // returns only when the app serves, and fails when it never does. A pod with no probe or no annotation is READY as
 // soon as it starts, so a deploy that cannot serve reads pass.
 //
@@ -37,8 +38,17 @@ const Margin = 30 * time.Second
 const DefaultStart = 90 * time.Second
 
 // settleLimit is what a restart's command gets beyond the unit's start timeout, so the unit's own verdict comes
-// first and a limit of monkeydo's never hides it.
-const settleLimit = 15 * time.Second
+// first and a limit of monkeydo's never hides it: a start that ends at its timeout is then stopped, which takes the
+// containers' grace of 10 seconds and more.
+const settleLimit = 45 * time.Second
+
+// What systemd gives a gated pod that stops: it starts again after RestartAfter, and at most StartLimitBurst times in
+// StartLimitInterval, after which the unit stays failed.
+const (
+	RestartAfter       = 5 * time.Second
+	StartLimitInterval = 10 * time.Minute
+	StartLimitBurst    = 5
+)
 
 // tickUnit is the file of dazoo's unit that runs the tick, in the checkout, and the limit the lane holds a probe to is
 // its TimeoutStartSec: systemd ends a tick that runs longer, in the middle of a deploy. The lane reads it from the
@@ -98,6 +108,8 @@ type Claim struct {
 // Gate is what a .kube's pod has for the readiness gate, and what its start needs.
 type Gate struct {
 	Annotated bool          // the pod has io.containers.sdnotify: healthy
+	AnyProbe  bool          // some container has a livenessProbe
+	Restart   string        // the pod's restartPolicy, "" when it has none
 	Probed    bool          // every container has a livenessProbe
 	Fail      time.Duration // the longest time any container's probe takes to fail
 	UserNS    string        // the unit's UserNS
@@ -164,6 +176,7 @@ func gateOf(want map[string][]byte, file string) (Gate, error) {
 				continue
 			}
 			seen = true
+			g.Restart = pod.Spec.RestartPolicy
 			if pod.annotated() {
 				g.Annotated = true
 			}
@@ -176,8 +189,11 @@ func gateOf(want map[string][]byte, file string) (Gate, error) {
 			for _, c := range pod.Spec.Containers {
 				if c.Liveness == nil {
 					probed = false
-				} else if f := c.Liveness.probe().Fail(); f > g.Fail {
-					g.Fail = f
+				} else {
+					g.AnyProbe = true
+					if f := c.Liveness.probe().Fail(); f > g.Fail {
+						g.Fail = f
+					}
 				}
 			}
 			for _, c := range append(append([]podContainer{}, pod.Spec.InitContainers...), pod.Spec.Containers...) {
@@ -219,6 +235,7 @@ type podMeta struct {
 }
 
 type podSpec struct {
+	RestartPolicy  string         `yaml:"restartPolicy"`
 	Containers     []podContainer `yaml:"containers"`
 	InitContainers []podContainer `yaml:"initContainers"`
 	Volumes        []podVolume    `yaml:"volumes"`
@@ -369,10 +386,19 @@ func systemdTime(v string) (time.Duration, error) {
 // secs is a duration as the lane writes it: whole seconds.
 func secs(d time.Duration) string { return fmt.Sprintf("%ds", int(d.Round(time.Second)/time.Second)) }
 
-// timeouts gives each gated .kube the start it needs. A pod whose probe takes longer to fail than systemd's default
-// start allows gets a drop-in of the lane's own with TimeoutStartSec set to the time its probe takes to fail, and the
-// margin: so the probe fails the start, and the reason is the app's, not a timeout's. A start timeout of git's is left
-// as it is (gaps says when it is shorter). It adds the drop-in to want.
+// timeouts gives each gated .kube the start and the restarts it needs, in a drop-in of the lane's own. The gate holds
+// a start, and never acts on a running app: the pod's restartPolicy is Never (gaps says when it is not), so the health
+// check only marks the container, and systemd owns the restarts. So the drop-in sets, for each key git does not set:
+//
+//   - TimeoutStartSec: the time the probe takes to fail, and the margin. With restartPolicy Never nothing but this ends
+//     a start whose probe never passes, so it is set for every gated pod, not only for a slow one, and it is what the
+//     reason says ("within <TimeoutStartSec>");
+//   - Restart=always, RestartSec=5, and a limit of 5 starts in 10 minutes (StartLimitBurst, StartLimitIntervalSec): a pod
+//     that stops comes back, and one that cannot stay up ends failed, where the alert on a failed unit sees it. If git
+//     sets Restart itself, the restarts are git's whole, and the lane sets none of these.
+//
+// A TimeoutStartSec of git's is left as it is (gaps says when it is shorter than the probe needs). It adds the drop-in
+// to want.
 func timeouts(want map[string][]byte, owners map[string]engine.AppRef) error {
 	for _, file := range kubes(want) {
 		g, err := gateOf(want, file)
@@ -382,15 +408,36 @@ func timeouts(want map[string][]byte, owners map[string]engine.AppRef) error {
 		if !g.Gated() {
 			continue
 		}
-		need := g.Need()
-		if hasKey(settings(want, file), "Service", "TimeoutStartSec") {
-			continue // git's own: gaps says when it is shorter than the probe needs
+		set := settings(want, file)
+		var unit, service []string
+		if !hasKey(set, "Service", "TimeoutStartSec") {
+			service = append(service, fmt.Sprintf("TimeoutStartSec=%d", int(g.Need()/time.Second)))
 		}
-		if need <= DefaultStart {
+		if !hasKey(set, "Service", "Restart") {
+			service = append(service, "Restart=always")
+			if !hasKey(set, "Service", "RestartSec") {
+				service = append(service, fmt.Sprintf("RestartSec=%d", int(RestartAfter/time.Second)))
+			}
+			if !hasKey(set, "Unit", "StartLimitIntervalSec") && !hasKey(set, "Service", "StartLimitIntervalSec") {
+				unit = append(unit, fmt.Sprintf("StartLimitIntervalSec=%d", int(StartLimitInterval/time.Second)))
+			}
+			if !hasKey(set, "Unit", "StartLimitBurst") && !hasKey(set, "Service", "StartLimitBurst") {
+				unit = append(unit, fmt.Sprintf("StartLimitBurst=%d", StartLimitBurst))
+			}
+		}
+		if len(unit)+len(service) == 0 {
 			continue
 		}
+		text := "# monkeydo: the readiness gate holds a start and never acts on a running app. The start takes as long as its probe needs to fail, and " +
+			secs(Margin) + " more (initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds)), and systemd restarts a pod that stops\n"
+		if len(unit) > 0 {
+			text += "[Unit]\n" + strings.Join(unit, "\n") + "\n"
+		}
+		if len(service) > 0 {
+			text += "[Service]\n" + strings.Join(service, "\n") + "\n"
+		}
 		name := file + ".d/" + readinessDropIn
-		want[name] = []byte(fmt.Sprintf("# monkeydo: the start takes as long as its probe needs to fail, and %s more: initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds)\n[Service]\nTimeoutStartSec=%d\n", secs(Margin), int(need/time.Second)))
+		want[name] = []byte(text)
 		if ref, ok := owners[file]; ok {
 			owners[name] = ref
 		}
@@ -436,6 +483,13 @@ func gaps(want map[string][]byte, owners map[string]engine.AppRef, tick time.Dur
 		} else if g.Start != 0 && g.Start < g.Need() && hasKey(settings(want, file), "Service", "TimeoutStartSec") {
 			out = append(out, fmt.Sprintf("%s: TimeoutStartSec is %s, shorter than its probe needs (%s: initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds) + %s); systemd can end the start before the probe fails, and the reason is a timeout",
 				name, secs(g.Start), secs(g.Need()), secs(Margin)))
+		}
+		if g.AnyProbe && g.Restart != "Never" {
+			was := "restartPolicy is " + g.Restart
+			if g.Restart == "" {
+				was = "it has no restartPolicy"
+			}
+			out = append(out, fmt.Sprintf("%s: %s, not Never: podman restarts a container whose probe fails, so a slow spell kills the app", name, was))
 		}
 		if g.Gated() && tick > 0 && g.Fail > tick-TickHeadroom {
 			out = append(out, fmt.Sprintf("%s: its probe takes %s to fail (initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds)), longer than the tick can wait, %s (dazoo-sync.service TimeoutStartSec=%s, less %s); a deploy that cannot serve ends the tick, not the probe",

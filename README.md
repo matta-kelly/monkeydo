@@ -119,6 +119,42 @@ returns when the app serves, and fails when it never does: the lane rolls the ch
 them) and the deploy is `fail`, with the reason in the event. A pod with no probe, or with no annotation, is READY as soon
 as it starts, and a deploy that cannot serve reads `pass`.
 
+The word is readiness, not liveness. The field Podman reads is `livenessProbe` (`kube play` has no `readinessProbe`), and in
+Kubernetes a liveness probe that fails restarts the container, which Podman does too when the pod's `restartPolicy` is
+`Always` or `OnFailure` (it sets the health check's on-failure action to restart: `setupLivenessProbe` in
+`pkg/specgen/generate/kube/kube.go`). That killed a healthy app: its probe failed 5 times in a row on a slow node, Podman
+stopped the container and started it again, the pod went down with it, and its unit ended inactive with exit 0, which
+nothing restarts. monkeydo uses the probe as a readiness probe: it gates a start, and never acts on an app that runs. So:
+
+- the pod's `restartPolicy` is `Never`, so the health check only marks the container and Podman takes no action on it;
+- systemd owns the restarts: the lane gives the unit `Restart=always`, so a pod that stops comes back (below).
+
+The YAML an app needs, and the only lines (the unit's settings are the lane's):
+
+```yaml
+metadata:
+  annotations:
+    io.containers.sdnotify: healthy     # the unit is READY when the probe passes
+spec:
+  restartPolicy: Never                  # the probe marks the container, and Podman acts on nothing
+  containers:
+    - name: <each container>
+      livenessProbe:                    # the field Podman reads; here it is the readiness probe
+        exec: { command: [...] }        # or httpGet, tcpSocket
+        initialDelaySeconds: <s>        # the start's patience: failures in it do not count
+        periodSeconds: <s>
+        timeoutSeconds: <s>
+        failureThreshold: <n>
+```
+
+What `unhealthy` means then. A container Podman marks `unhealthy` has had `failureThreshold` checks in a row that failed or
+did not finish within `timeoutSeconds`; it is a mark and no more: the app keeps running, the unit stays active, and nothing
+restarts. Podman says a check that could not finish with its own exit status, 125 (`healthcheck command exceeded timeout`;
+also a container that is not running), and keeps `ExitCode: -1` in the health log (`podman inspect <container> --format
+'{{json .State.Health.Log}}'`), against the check's own status for one that ran. A slow node makes the first kind: the
+check runs past its timeout, so a probe that does real work fails when the node is slow, and with `Never` that only marks.
+After a start the mark is of no use to monkeydo, which judged the app at READY.
+
 Podman does not document the annotation. Its man pages (`podman-kube-play(1)` and `podman-systemd.unit(5)`, on docs.podman.io
 for the newest version and in the repository's `docs/source/markdown` at v5.4.2 and at main, and the man pages installed
 with 5.4.2) have no mention of `io.containers.sdnotify`. The nearest documented form is the `Notify=healthy` key of a
@@ -129,9 +165,10 @@ systemd (`just check-podman`). It needs both, so crate's check container skips i
 
 What the gate does, by what the pod says:
 
-- The unit fails fast when the pod has `restartPolicy: Always` or `OnFailure`: Podman restarts an unhealthy container, and
-  the unit's start fails when its container stops before READY. With `restartPolicy: Never` (or none) nothing ends the
-  start but the unit's start timeout, so it fails after that timeout (90 seconds by default).
+- A start whose probe never passes fails at the unit's `TimeoutStartSec`, since with `Never` nothing else ends it
+  (measured: a start with a 40-second timeout ended at about 50 seconds, the stop included). The start of a pod whose
+  `restartPolicy` is `Always` or `OnFailure` ends sooner, because Podman restarts the unhealthy container and the unit's
+  start fails when its container stops before READY, but that is the risk above, and the lane says so.
 - The reason of a gated unit that did not start is `<unit> did not become ready: its readiness probe did not pass within
   <time>`, then the app's last lines from the unit's journal since the restart: the lines that say an error (error,
   fatal, panic, exception, cannot, refused, denied, and the like), else the last lines, at most 4 lines and 220
@@ -146,15 +183,20 @@ fail (Podman's start period, retries, interval and timeout, with Kubernetes's de
 not set). The start must outlast that, or systemd ends it first and the reason is a timeout, not the app's. The rule, for
 each gated pod:
 
-- the start needs that time and 30 seconds more (the image pull and the pod's creation are in the start);
-- systemd's default start timeout is 90 seconds, and Quadlet sets none. A pod that needs more gets a drop-in of the
-  lane's own, `<file>.kube.d/00-monkeydo-readiness.conf`, with `TimeoutStartSec=` set to what it needs. It sorts first, so
-  a drop-in of git's comes after it;
+- the start needs that time and 30 seconds more (the image pull and the pod's creation are in the start). With `Never`
+  nothing but `TimeoutStartSec` ends a start whose probe never passes, so the lane sets it for every gated pod, not only a
+  slow one, in a drop-in of its own, `<file>.kube.d/00-monkeydo-readiness.conf`. It sorts first, so a drop-in of git's comes
+  after it;
+- the same drop-in has the restarts: `Restart=always`, `RestartSec=5`, and `StartLimitBurst=5` in `StartLimitIntervalSec=600`.
+  A pod that stops (its process crashes, it is killed) comes back, and one that cannot stay up ends failed after 5 starts in
+  10 minutes, where the alert on a failed unit sees it. For each key git sets, git's stands, and the lane writes only the
+  rest; if git sets `Restart=`, the restarts are git's whole;
 - a `TimeoutStartSec=` of git's stands, whatever it is. When it is shorter than the pod needs, the tick says so, by app
   and with both times, as one more of the lines below (systemd can end that start by its timeout, and the reason is then
-  the timeout's), and the restart is given that timeout and 15 seconds. `infinity` is given what the probe needs;
-- the restart command is given the unit's start timeout and 15 seconds, in place of the node's 60 seconds, so a long
-  start is ended by the unit's verdict and never by a limit of monkeydo's. The `restart` verb takes the same limit;
+  the timeout's). `infinity` is given what the probe needs;
+- the restart command is given the unit's start timeout and 45 seconds, in place of the node's 60 seconds: a start that
+  ends at its timeout is then stopped, which takes the containers' grace and more, and the unit's verdict comes before any
+  limit of monkeydo's. The `restart` verb takes the same limit;
 - the settle window (10 seconds) starts after the restart returns, when the pod is already healthy, so it needs no change.
 
 A tick runs its lanes one after the other, under one lock. So a start that takes the probe's whole time (hearsay-bay's is
@@ -188,10 +230,17 @@ monkeydo: containers: warning: <app>: volume <name> at <path> has no :U; a new u
 ```
 
 The first is for a pod with no `livenessProbe` in some container, or with no `io.containers.sdnotify: healthy` annotation.
-A third line is for a gated pod whose own `TimeoutStartSec=` is shorter than its probe needs. The second is for a pod under `UserNS=auto` (in its file or a drop-in) that mounts a `persistentVolumeClaim` whose
+A third line is for a gated pod whose own `TimeoutStartSec=` is shorter than its probe needs. A fourth is for a pod with a
+probe whose `restartPolicy` is not `Never` (or has none):
+
+```
+monkeydo: containers: warning: <app>: restartPolicy is Always, not Never: podman restarts a container whose probe fails, so a slow spell kills the app
+```
+
+The second is for a pod under `UserNS=auto` (in its file or a drop-in) that mounts a `persistentVolumeClaim` whose
 `mountPath` has no `:U`: Podman gives a volume to a new uid range only while it is empty, so the next range cannot write
 the data. `monkeydo check` prints the same lines. One constant, `refuseUngated` in `cmd/monkeydo/main.go` (off), turns every
-line into a refusal: the scope changes nothing until git has every gate, every `:U`, every start timeout and every probe that fits the tick.
+line into a refusal: the scope changes nothing until git has every gate, every `Never`, every `:U`, every start timeout and every probe that fits the tick.
 
 ### The self-test
 
@@ -202,15 +251,26 @@ account, so it never touches the system's folder, which the tick's lane keeps wh
 named `mdst<pid>`, and all of it is removed at the end (the lane removes the units and files as for an account that leaves
 git, then `podman pod rm -f`). It takes no lock of the tick's, so a tick runs beside it. The cases:
 
-- `gate-passes`: a pod with the annotation and a probe that passes: the restart returns healthy, and the tick holds;
-- `gate-fails-rolls-back`: a probe that fails: the change fails at the healthy step, the reason says the readiness probe and
-  the app's own line, the YAML is put back, and the deploy is a fail;
+- `gate-passes`: a pod with the annotation, `restartPolicy: Never` and a probe that passes: the restart returns healthy,
+  and the tick holds;
+- `gate-fails-rolls-back`: a probe that never passes: the start ends at its `TimeoutStartSec`, the change fails at the
+  healthy step, the reason says the readiness probe and the app's own line, the YAML is put back, and the deploy is a fail;
 - `ungated-reads-pass-with-warning`: a pod with no annotation and a failing probe reads pass, and the lane says so;
 - `gate-recovers`: a passing probe again holds;
+- `probe-fails-after-ready-keeps-the-app`: after READY the probe fails far more often than `failureThreshold`, and then
+  cannot run at all (it passes its timeout, Podman's exit 125, `ExitCode -1` in the health log): the app keeps running, the
+  unit stays active and does not restart, and the container is `unhealthy`;
+- `crash-after-ready-comes-back-by-systemd`: the container is killed after READY, and the pod comes back through the
+  unit's `Restart=always`, healthy, within the start limit;
+- `restart-always-kills-the-app`: what the gate replaces. The same pod with `restartPolicy: Always`, and git's
+  `Restart=no` so the unit is as an app's was, and a probe that fails after READY: Podman restarts the container, the pod
+  goes down and the unit ends inactive. The lane says why that is a risk. If a Podman no longer does this, the case fails,
+  and the design is to be looked at again;
 - `slow-start-gets-timeout-drop-in`: an app that is ready at 95 seconds, past systemd's 90, is given its `TimeoutStartSec`
-  drop-in and holds.
+  drop-in and holds;
+- `cleanup`: nothing of the test is left in the account.
 
-A run takes about 4 minutes. It prints each case, and with `--textfile` writes Alloy's textfile metrics, each with the Podman
+A run takes about 8 minutes. It prints each case, and with `--textfile` writes Alloy's textfile metrics, each with the Podman
 version as a label: `monkeydo_selftest_ok` (1 when every case passed), `monkeydo_selftest_last_success_timestamp_seconds`
 (kept from the file before when a run fails) and `monkeydo_selftest_case_ok{case=...}`. A case that fails is a finding, not
 a failed run: the exit status is 1, and the timer's service takes 1 as success, so the metric is the finding. A self-test that
@@ -277,7 +337,7 @@ A change lands through crate's merge queue on the server (`git land`). Each move
 publishes it as an OCI artifact, `ghcr.io/matta-kelly/monkeydo:<x.y.z>`, and prints its pin line, the pin a node takes
 in dazoo.
 
-`just check-podman` runs the real-pod tests, the self-test's cases (about 4 minutes). They need rootless Podman and the user's systemd, write the
+`just check-podman` runs the real-pod tests, the self-test's cases (about 8 minutes). They need rootless Podman and the user's systemd, write the
 user's `~/.config/containers/systemd`, and refuse to run where another Quadlet is.
 
 The YAML of a `.kube` is read with `go.yaml.in/yaml/v3`, vendored in `vendor/`, so the build and the check reach no network.

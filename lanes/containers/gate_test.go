@@ -42,7 +42,7 @@ metadata:
   annotations:
     io.containers.sdnotify: healthy
 spec:
-  restartPolicy: Always
+  restartPolicy: Never
   containers:
     - name: sst
       image: ghcr.io/example/sst:1
@@ -64,7 +64,7 @@ metadata:
   annotations:
     io.containers.sdnotify: healthy
 spec:
-  restartPolicy: Always
+  restartPolicy: Never
   containers:
     - name: bay-api
       image: ghcr.io/example/bay:1
@@ -138,24 +138,24 @@ func TestAStartTimeoutIsSetFromTheProbeWhenSystemdsDefaultIsShort(t *testing.T) 
 		t.Fatal(err)
 	}
 	drop := string(want["app.kube.d/"+readinessDropIn])
-	if !strings.Contains(drop, "[Service]\nTimeoutStartSec=1960\n") {
+	if !strings.Contains(drop, "[Unit]\nStartLimitIntervalSec=600\nStartLimitBurst=5\n[Service]\nTimeoutStartSec=1960\nRestart=always\nRestartSec=5\n") {
 		t.Fatalf("drop-in %q", drop)
 	}
 	if owners["app.kube.d/"+readinessDropIn].App != "hearsay-bay" {
 		t.Fatal("the drop-in is not the app's")
 	}
 	g, _ := gateOf(want, "app.kube")
-	if g.Start != 1960*time.Second || g.Limit() != 1975*time.Second {
+	if g.Start != 1960*time.Second || g.Limit() != 2005*time.Second {
 		t.Fatalf("start %s, limit %s", g.Start, g.Limit())
 	}
 
-	// sysmantic: 15s + 3 x 11s + 30s is under systemd's 90s: nothing to write
+	// sysmantic: 15s + 3 x 11s + 30s: a pod that fails fast fails the start fast, so its start is its own, not systemd's 90s
 	short := render(sysmanticYaml, nil)
-	if err := timeouts(short, nil); err != nil || len(short) != 2 {
-		t.Fatalf("short probe wrote %v, err %v", len(short), err)
+	if err := timeouts(short, nil); err != nil || len(short) != 3 {
+		t.Fatalf("a short probe wrote %v files, err %v", len(short), err)
 	}
-	if g, _ := gateOf(short, "app.kube"); g.Start != DefaultStart || g.Limit() != DefaultStart+15*time.Second {
-		t.Fatalf("default start %s, limit %s", g.Start, g.Limit())
+	if g, _ := gateOf(short, "app.kube"); g.Start != 78*time.Second || g.Limit() != 78*time.Second+settleLimit {
+		t.Fatalf("start %s, limit %s", g.Start, g.Limit())
 	}
 
 	// an app that has no gate has no start to set
@@ -169,18 +169,21 @@ func TestAStartTimeoutOfGitIsLeftAndSaidWhenItIsShorterThanTheProbe(t *testing.T
 	owners := map[string]engine.AppRef{"app.kube": {App: "hearsay-bay"}}
 	// hearsay-bay's own kube has TimeoutStartSec=900, and its probe needs 1960s
 	short := render(bayYaml, map[string]string{"app.kube.d/node.conf": "[Service]\nTimeoutStartSec=15min\n"})
-	if err := timeouts(short, owners); err != nil || len(short) != 3 {
+	if err := timeouts(short, owners); err != nil || len(short) != 4 {
 		t.Fatalf("a start of git's is left: %d files, err %v", len(short), err)
+	}
+	if drop := string(short["app.kube.d/"+readinessDropIn]); strings.Contains(drop, "TimeoutStartSec") || !strings.Contains(drop, "Restart=always") {
+		t.Fatalf("the drop-in sets the start of git's: %q", drop)
 	}
 	lines, _ := gaps(short, owners, 0)
 	if len(lines) != 1 || !strings.HasPrefix(lines[0], "hearsay-bay: TimeoutStartSec is 900s, shorter than its probe needs (1960s: initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds) + 30s)") {
 		t.Fatalf("lines %q", lines)
 	}
-	if g, _ := gateOf(short, "app.kube"); g.Limit() != 915*time.Second {
+	if g, _ := gateOf(short, "app.kube"); g.Limit() != 900*time.Second+settleLimit {
 		t.Fatalf("the restart is given the unit's own start and 15s: %s", g.Limit())
 	}
 	long := render(bayYaml, map[string]string{"app.kube.d/node.conf": "[Service]\nTimeoutStartSec=1h\n"})
-	if err := timeouts(long, nil); err != nil || len(long) != 3 {
+	if err := timeouts(long, nil); err != nil || len(long) != 4 {
 		t.Fatalf("a long start of git's: %d files, err %v", len(long), err)
 	}
 	if lines, _ := gaps(long, nil, 0); len(lines) != 0 {
@@ -190,7 +193,7 @@ func TestAStartTimeoutOfGitIsLeftAndSaidWhenItIsShorterThanTheProbe(t *testing.T
 	if lines, _ := gaps(none, nil, 0); len(lines) != 0 {
 		t.Fatalf("no timeout says nothing: %q", lines)
 	}
-	if g, _ := gateOf(none, "app.kube"); g.Start != 0 || g.Limit() != 1975*time.Second {
+	if g, _ := gateOf(none, "app.kube"); g.Start != 0 || g.Limit() != 1960*time.Second+settleLimit {
 		t.Fatalf("a unit with no timeout is given what its probe needs: %s", g.Limit())
 	}
 }
@@ -211,6 +214,7 @@ func TestEachUngatedKubeIsNamedAndEachVolumeWithoutUUnderUserNSAuto(t *testing.T
 	board := render(boardYaml, map[string]string{"app.kube.d/node.conf": autoNS})
 	lines, err := gaps(board, map[string]engine.AppRef{"app.kube": {App: "board"}}, 0)
 	if err != nil || strings.Join(lines, "\n") != "board: no readiness gate; a deploy that cannot serve reads pass\n"+
+		"board: restartPolicy is Always, not Never: podman restarts a container whose probe fails, so a slow spell kills the app\n"+
 		"board: volume board-data at /data has no :U; a new uid range loses write access" {
 		t.Fatalf("board: %q, err %v", lines, err)
 	}
@@ -224,7 +228,7 @@ func TestEachUngatedKubeIsNamedAndEachVolumeWithoutUUnderUserNSAuto(t *testing.T
 		t.Fatalf("no UserNS: %q", lines)
 	}
 	rootless := render(strings.Replace(boardYaml, "io.x", "", 1), nil)
-	if lines, _ := gaps(rootless, nil, 0); len(lines) != 1 || !strings.HasPrefix(lines[0], "app: no readiness gate") {
+	if lines, _ := gaps(rootless, nil, 0); len(lines) != 2 || !strings.HasPrefix(lines[0], "app: no readiness gate") {
 		t.Fatalf("a .kube of dazoo's is named by its file: %q", lines)
 	}
 	// a UserNS in the file itself counts, and a later drop-in wins
@@ -255,6 +259,7 @@ func TestATickSaysEachGapAndTheSettingMakesThemRefusals(t *testing.T) {
 	var said bytes.Buffer
 	res := w.tickWith(Lane{Warn: &said})
 	want := "monkeydo: containers: warning: shop: no readiness gate; a deploy that cannot serve reads pass\n" +
+		"monkeydo: containers: warning: shop: restartPolicy is Always, not Never: podman restarts a container whose probe fails, so a slow spell kills the app\n" +
 		"monkeydo: containers: warning: shop: volume board-data at /data has no :U; a new uid range loses write access\n"
 	if !res.OK() || said.String() != want {
 		t.Fatalf("ok %v, said %q", res.OK(), said.String())
@@ -268,7 +273,7 @@ func TestATickSaysEachGapAndTheSettingMakesThemRefusals(t *testing.T) {
 	said.Reset()
 	res = w2.tickWith(Lane{Warn: &said, RefuseUngated: true})
 	if res.OK() || said.Len() != 0 || len(res.Failed["containers"]) != 1 || res.Failed["containers"][0].Step != "plan" ||
-		!strings.Contains(res.Failed["containers"][0].Reason, "shop: no readiness gate; a deploy that cannot serve reads pass; shop: volume board-data") {
+		!strings.Contains(res.Failed["containers"][0].Reason, "shop: no readiness gate; a deploy that cannot serve reads pass; shop: restartPolicy is Always, not Never: podman restarts a container whose probe fails, so a slow spell kills the app; shop: volume board-data") {
 		t.Fatalf("refused: ok %v, failed %+v, said %q", res.OK(), res.Failed, said.String())
 	}
 	if _, ok := w2.onBox("web.container"); ok {
@@ -318,7 +323,7 @@ func TestAStartThatTimedOutNamesTheStartTimeoutAndAFailureThatIsNotTheProbeSaysW
 	w.sd.journal = "Starting shop.service...\napp: waiting for the database\nshop.service: start operation timed out. Terminating.\n"
 	w.release("shop", "shop.yaml", strings.Replace(sysmanticYaml, "sst:1", "sst:2", 1))
 	res := w.tickWith(Lane{})
-	if r := res.Failed["containers"][0].Reason; !strings.Contains(r, "did not become ready: its readiness probe did not pass within 90s: app: waiting for the database") {
+	if r := res.Failed["containers"][0].Reason; !strings.Contains(r, "did not become ready: its readiness probe did not pass within 78s: app: waiting for the database") {
 		t.Fatalf("reason %q", r)
 	}
 
@@ -406,4 +411,11 @@ func notReadyFor(lines []string) error {
 	}
 	g := Gate{Annotated: true, Probed: true, Fail: 1930 * time.Second, Start: 1960 * time.Second}
 	return notReady(context.Background(), system{n: n}, "hearsay-bay.service", g, time.Now(), errors.New("Job for hearsay-bay.service failed"))
+}
+
+func TestSystemdsCgroupNoticesAreNotWhatBroke(t *testing.T) {
+	journal := []string{"app: starting", "ERROR: cannot bind port 8080", "Failed to open /sys/fs/cgroup/user.slice/user-1002.slice/user@1002.service/user.slice/user-libpod_pod_949d.slice/libpod-1978.scope/container/memory.events: No such file or directory"}
+	if got := pick(journal); got != "ERROR: cannot bind port 8080" {
+		t.Fatalf("%q", got)
+	}
 }
