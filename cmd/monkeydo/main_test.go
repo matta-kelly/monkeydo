@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/matta-kelly/monkeydo/internal/releasetest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,10 @@ func setup(t *testing.T, rel string) (checkout, root, state string) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(p, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// a node always has its releases folder: a node with none is refused, not read as holding no release
+	if err := os.MkdirAll(filepath.Join(checkout, "nodes", "mutable", "n", "releases"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return
@@ -203,7 +208,6 @@ func newCheckable(t *testing.T) *checkable {
 	os.MkdirAll(filepath.Join(c.layout, "blobs", "sha256"), 0o755)
 	os.WriteFile(filepath.Join(c.layout, "oci-layout"), []byte(`{"imageLayoutVersion":"1.0.0"}`), 0o644)
 	c.git("admin.container", "[Container]\nImage=admin\n")
-	c.git("releases", "")
 	c.args = []string{"--checkout", checkout, "--node", "mutable/n", "--quadlet", gen, "--releases", c.layout}
 	return c
 }
@@ -211,6 +215,12 @@ func newCheckable(t *testing.T) *checkable {
 func (c *checkable) git(rel, content string) {
 	c.t.Helper()
 	p := filepath.Join(c.checkout, "nodes", "mutable", "n", rel)
+	if rel == "releases" {
+		if err := releasetest.Write(p, content); err != nil {
+			c.t.Fatal(err)
+		}
+		return
+	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		c.t.Fatal(err)
 	}

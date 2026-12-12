@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/matta-kelly/monkeydo/internal/releasetest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -195,6 +196,10 @@ func newAcctWorld(t *testing.T) *acctWorld {
 
 func (w *acctWorld) git(rel, content string) {
 	p := filepath.Join(w.checkout, "nodes", "mutable", "n", rel)
+	if rel == "releases" {
+		releasetest.Write(p, content)
+		return
+	}
 	os.MkdirAll(filepath.Dir(p), 0o755)
 	os.WriteFile(p, []byte(content), 0o644)
 }

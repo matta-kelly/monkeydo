@@ -164,7 +164,7 @@ func TestCheckAppsWantsAPinAndUserNSAuto(t *testing.T) {
 	if n, err := CheckApps(src); err != nil || n != 1 {
 		t.Fatalf("a good app: %d, %v", n, err)
 	}
-	w.ungit("releases")
+	w.git("releases", "other  sha-1  ghcr.io/example/other-quadlets  sha256:"+strings.Repeat("0", 64)+"\n")
 	if _, err := CheckApps(src); err == nil || !strings.Contains(err.Error(), "no pin") {
 		t.Fatalf("an app with no pin: %v", err)
 	}

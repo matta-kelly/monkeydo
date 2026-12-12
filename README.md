@@ -48,10 +48,17 @@ the tests hold each line to it, and fail when it is not there, so run them under
 | `accounts` | `nodes/<node>/accounts` | Users with a home, subuid and subgid ranges, and linger, and groups with their members. Never deleted. The name `containers` is rootful Podman's range for `UserNS=auto`, with no user |
 | `files` | `nodes/_shared/etc/`, `nodes/<node>/etc/` | Files under `/etc`, each with the reload its kind needs. A changed unit file reloads systemd and restarts the unit if it runs. A file in `tmpfiles.d/` is applied with `systemd-tmpfiles --create`, so its folder exists at once, not only at the next boot. A file in `sudoers.d/` is mode 0440, its name has no dot, and `visudo -cf` proves it before it is in place, since one bad file stops all of sudo |
 | `packages` | `nodes/<node>/packages` | Debian packages. Only packages monkeydo installed are ever removed |
-| `releases` | `nodes/<node>/releases` | Software another repo's CI published, pinned by digest: a tarball's https URL and sha256, or an OCI artifact on a registry. Kept at `/usr/local/lib/<name>/<version>`, with `current` and `prev` links. A line's `bin=<path>[,<path>]` links each program from `/usr/local/bin` through `current`, so every shell finds it; a file there the lane did not link is never replaced |
+| `releases` | `nodes/<node>/releases/<name>` | Software another repo's CI published, pinned by digest: a tarball's https URL and sha256, or an OCI artifact on a registry. Kept at `/usr/local/lib/<name>/<version>`, with `current` and `prev` links. A line's `bin=<path>[,<path>]` links each program from `/usr/local/bin` through `current`, so every shell finds it; a file there the lane did not link is never replaced |
 | `secrets` | `nodes/<node>/secrets/sealed/*.sops`, `nodes/<node>/secrets/files`, `nodes/<node>/secrets/openbao` | SOPS-sealed values, or values read from OpenBao, loaded as Podman secrets in root's Podman or an account's, their containers restarted on a change; or, where `files` lists them, written as files, mode 0600 |
 | `containers` | `nodes/<node>/`, `nodes/<node>/users/<account>/`, `nodes/<node>/apps/<app>/` | Quadlets for the system and for each account, in its own systemd; and each app's run files from its release, with the node's drop-ins |
 | `units` | `nodes/<node>/units` | systemd services and timers that run outside a container, enabled and running. Only units monkeydo started are ever stopped. A line `stop <unit> <reason>` keeps a unit stopped on purpose (below) A unit whose file left git is left clean: each tick resets the failed state of a not-found unit whose file git once declared for the node, and of no other |
+
+A node's releases are a folder, a file for each release, named as the release: its comment and its one line. The line's name
+must equal the file name, and a file holds one line, no more and no fewer. Anything in the folder that is not a plain
+release file (a folder, a link, a hidden file, a name that is not a release name) is an error, as is a program
+two releases both link. A node whose lanes name `releases` and has no folder is an error, never
+"no releases": an empty list would read as every app having left git, and the lane would remove them all. (A `releases`
+that is still one file is read as before, until every node has its folder.)
 
 A release is proved by its digest before it is unpacked, and an archive path or link that leaves its folder is refused.
 The version before stays as `prev`, so a program still running from it keeps its files; older versions are removed.

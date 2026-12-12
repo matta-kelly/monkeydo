@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/matta-kelly/monkeydo/internal/releasetest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,12 +128,20 @@ func newWorld(t *testing.T) *world {
 
 func (w *world) git(rel, content string) {
 	p := filepath.Join(w.checkout, "nodes", "mutable", "n", rel)
+	if rel == "releases" {
+		if err := releasetest.Write(p, content); err != nil {
+			w.t.Fatal(err)
+		}
+		return
+	}
 	os.MkdirAll(filepath.Dir(p), 0o755)
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		w.t.Fatal(err)
 	}
 }
-func (w *world) ungit(rel string) { os.Remove(filepath.Join(w.checkout, "nodes", "mutable", "n", rel)) }
+func (w *world) ungit(rel string) {
+	os.RemoveAll(filepath.Join(w.checkout, "nodes", "mutable", "n", rel))
+}
 
 func (w *world) box(name, content string) {
 	node.Write(w.sd.n, "/etc/containers/systemd/"+name, node.File{Data: []byte(content), Mode: 0o644})

@@ -1,6 +1,7 @@
 // Package releases is the lane for software a node runs that is neither a Debian package nor a container: a release
-// another repo's CI built and published, pinned in git by its digest. git lists them in nodes/<node>/releases, one a
-// line: name, version, source, digest, and bin=<path>[,<path>] for the programs every shell runs. The source is a tarball's https URL with the sha256 of the tarball, or an OCI
+// another repo's CI built and published, pinned in git by its digest. git lists them in the folder nodes/<node>/releases,
+// one file for each release, named as it, with its comment and its one line: name, version, source, digest, and
+// bin=<path>[,<path>] for the programs every shell runs. The source is a tarball's https URL with the sha256 of the tarball, or an OCI
 // artifact's reference on a registry with its manifest digest, pulled with the node's registry login (fetch.go).
 //
 // A release is kept at /usr/local/lib/<name>/<version>, with current linking the one git names and prev the one
@@ -79,18 +80,85 @@ func (l Lane) paths() Lane {
 	return l
 }
 
-// Read is the node's releases in git, each line checked. A missing list is no releases.
+// Read is the node's releases in git, each checked. The list is the folder nodes/<node>/releases: one file for each
+// release, named as the release, with its comment and its one line. A node whose lanes name releases and has no folder
+// is an error, never no releases: an empty list reads as every app having left git, and the lane would remove them all.
+// Anything in the folder that is not a plain release file is an error, never skipped.
+//
+// Until every node has its folder, a releases that is still one file is read as before (readFile). That reader leaves
+// with the last node that needed it.
 func Read(src engine.Source) ([]Release, error) {
-	f, err := os.Open(filepath.Join(src.Checkout, "nodes", src.Node, "releases"))
+	path := filepath.Join(src.Checkout, "nodes", src.Node, "releases")
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, fmt.Errorf("releases: nodes/%s/releases is not there, so the node has no releases: refused, since an empty list would remove every release it holds", src.Node)
 	}
 	if err != nil {
 		return nil, err
 	}
+	if info.Mode().IsRegular() {
+		return readFile(path)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("releases: nodes/%s/releases is neither a folder nor a file", src.Node)
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return nil, err
+	}
+	programs := map[string]string{}
+	var out []Release
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !nameRe.MatchString(e.Name()) {
+			return nil, fmt.Errorf("releases: %s is not a plain release file named as its release", e.Name())
+		}
+		f, err := os.Open(filepath.Join(path, e.Name()))
+		if err != nil {
+			return nil, err
+		}
+		rels, err := parse(f, programs)
+		f.Close()
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", e.Name(), err)
+		}
+		switch {
+		case len(rels) == 0:
+			return nil, fmt.Errorf("releases: %s holds no release line", e.Name())
+		case len(rels) > 1:
+			return nil, fmt.Errorf("releases: %s holds %d release lines, not one", e.Name(), len(rels))
+		case rels[0].Name != e.Name():
+			return nil, fmt.Errorf("releases: %s holds the release %s: a file is named as its release", e.Name(), rels[0].Name)
+		}
+		out = append(out, rels[0])
+	}
+	return out, nil // ReadDir sorts by name, and a release's name is its file's
+}
+
+// readFile reads a releases that is one file, a line for each release. A name twice is an error.
+func readFile(path string) ([]Release, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
 	defer f.Close()
+	out, err := parse(f, map[string]string{})
+	if err != nil {
+		return nil, err
+	}
 	seen := map[string]bool{}
-	programs := map[string]string{} // a program's file name -> the release that links it
+	for _, r := range out {
+		if seen[r.Name] {
+			return nil, fmt.Errorf("releases: %s is listed twice", r.Name)
+		}
+		seen[r.Name] = true
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// parse reads the release lines of one file, each checked. programs holds each program a release links, across the
+// files of one read: two releases may not link the same one.
+func parse(f io.Reader, programs map[string]string) ([]Release, error) {
 	var out []Release
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -137,13 +205,8 @@ func Read(src engine.Source) ([]Release, error) {
 				return nil, fmt.Errorf("releases: %s is not monkeydo's to keep", r.Name)
 			}
 		}
-		if seen[r.Name] {
-			return nil, fmt.Errorf("releases: %s is listed twice", r.Name)
-		}
-		seen[r.Name] = true
 		out = append(out, r)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, sc.Err()
 }
 

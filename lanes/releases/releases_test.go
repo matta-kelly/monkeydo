@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"github.com/matta-kelly/monkeydo/internal/releasetest"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -162,9 +163,7 @@ func newWorld(t *testing.T) *world {
 }
 
 func (w *world) list(content string) {
-	p := filepath.Join(w.checkout, "nodes", "mutable", "n", "releases")
-	os.MkdirAll(filepath.Dir(p), 0o755)
-	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+	if err := releasetest.Write(filepath.Join(w.checkout, "nodes", "mutable", "n", "releases"), content); err != nil {
 		w.t.Fatal(err)
 	}
 }
@@ -426,7 +425,7 @@ func TestTheTicksReleasesNameTheSourceCommitOfEachArtifactAndWhetherTheTickChang
 	if len(res.Releases) != 1 {
 		t.Fatalf("releases %+v; log:\n%s", res.Releases, w.log.String())
 	}
-	_, dg, _ := strings.Cut(strings.TrimSpace(mustRead(t, filepath.Join(w.checkout, "nodes/mutable/n/releases"))), "sha256:")
+	_, dg, _ := strings.Cut(strings.TrimSpace(mustRead(t, filepath.Join(w.checkout, "nodes/mutable/n/releases/landl-db"))), "sha256:")
 	want := engine.ReleaseStatus{App: "landl-db", Build: "sha-81cb33b", Digest: "sha256:" + strings.Fields(dg)[0],
 		Revision: "81cb33b0c2", Source: "https://github.com/matta-kelly/landl-db", Changed: true}
 	if got := res.Releases[0]; got != want {
@@ -458,4 +457,106 @@ func mustRead(t *testing.T, p string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// the folder, as git holds it: a file for each release
+func (w *world) folder(files map[string]string) {
+	dir := filepath.Join(w.checkout, "nodes", "mutable", "n", "releases")
+	os.RemoveAll(dir)
+	os.MkdirAll(dir, 0o755)
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+}
+
+func (w *world) read() ([]Release, error) {
+	return Read(engine.Source{Checkout: w.checkout, Node: "mutable/n"})
+}
+
+func TestAFolderOfReleaseFilesIsReadWithItsCommentsAndInstalled(t *testing.T) {
+	w := newWorld(t)
+	line := w.crate("v3.4.0")
+	other := strings.Replace(strings.Replace(line, "crate", "other", 1), "bin/crate", "bin/other", 1)
+	w.folder(map[string]string{"crate": "# crate, for every crate user\n" + line, "other": "# the other one\n" + other})
+	got, err := w.read()
+	if err != nil || len(got) != 2 || got[0].Name != "crate" || got[1].Name != "other" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if res := w.tick(); !res.OK() {
+		t.Fatalf("tick: %s", w.log.String())
+	}
+	if !reflect.DeepEqual(w.rec.Owned("releases"), []string{"crate", "other"}) {
+		t.Fatalf("owned = %v", w.rec.Owned("releases"))
+	}
+}
+
+func TestAFolderThatIsNotPlainReleaseFilesIsRefusedWholeAndNothingChanges(t *testing.T) {
+	w := newWorld(t)
+	line := w.crate("v3.4.0")
+	good := map[string]string{"crate": strings.TrimSuffix(line, "\n") + " bin=bin/crate\n"}
+	if res := (func() engine.Result { w.folder(good); return w.tick() })(); !res.OK() {
+		t.Fatalf("a good folder: %s", w.log.String())
+	}
+	d := digest([]byte("x"))
+	two := "a 1 https://x/a.tar.gz " + d + "\na 2 https://x/a.tar.gz " + d + "\n"
+	for name, bad := range map[string]func(dir string){
+		"a file with no line":   func(dir string) { os.WriteFile(filepath.Join(dir, "empty"), []byte("# only a comment\n"), 0o644) },
+		"a file with two lines": func(dir string) { os.WriteFile(filepath.Join(dir, "a"), []byte(two), 0o644) },
+		"a name that is not the file's": func(dir string) {
+			os.WriteFile(filepath.Join(dir, "b"), []byte("c 1 https://x/c.tar.gz "+d+"\n"), 0o644)
+		},
+		"a folder":                  func(dir string) { os.Mkdir(filepath.Join(dir, "sub"), 0o755) },
+		"a hidden file":             func(dir string) { os.WriteFile(filepath.Join(dir, ".gitkeep"), nil, 0o644) },
+		"a file that is not a name": func(dir string) { os.WriteFile(filepath.Join(dir, "README.md"), []byte("x\n"), 0o644) },
+		"a link":                    func(dir string) { os.Symlink("crate", filepath.Join(dir, "link")) },
+		"two releases linking a program": func(dir string) {
+			os.WriteFile(filepath.Join(dir, "z"), []byte("z 1 https://x/z.tar.gz "+d+" bin=bin/crate\n"), 0o644)
+		},
+	} {
+		w.folder(good)
+		bad(filepath.Join(w.checkout, "nodes", "mutable", "n", "releases"))
+		calls := len(w.node.Calls())
+		if res := w.tick(); res.OK() || len(w.node.Calls()) != calls {
+			t.Fatalf("%s: ok %v, calls %v", name, res.OK(), w.node.Calls()[calls:])
+		}
+		if _, err := os.Stat(w.at("crate")); err != nil || len(w.rec.Owned("releases")) != 1 {
+			t.Fatalf("%s: crate was touched: %v, owned %v", name, err, w.rec.Owned("releases"))
+		}
+	}
+}
+
+func TestANodeWithNoReleasesFolderIsAnErrorAndRemovesNothing(t *testing.T) {
+	w := newWorld(t)
+	w.list(w.crate("v3.4.0"))
+	if res := w.tick(); !res.OK() {
+		t.Fatalf("setup: %s", w.log.String())
+	}
+	os.RemoveAll(filepath.Join(w.checkout, "nodes", "mutable", "n", "releases"))
+	calls := len(w.node.Calls())
+	res := w.tick()
+	if res.OK() || len(w.node.Calls()) != calls {
+		t.Fatalf("ok %v, calls %v", res.OK(), w.node.Calls()[calls:])
+	}
+	if _, err := os.Stat(w.at("crate")); err != nil || !reflect.DeepEqual(w.rec.Owned("releases"), []string{"crate"}) {
+		t.Fatalf("a missing folder removed a release: %v, owned %v", err, w.rec.Owned("releases"))
+	}
+	if _, err := w.read(); err == nil || !strings.Contains(err.Error(), "is not there") {
+		t.Fatalf("read: %v", err)
+	}
+}
+
+func TestAReleasesFileThatIsStillOneFileIsReadAsBefore(t *testing.T) {
+	w := newWorld(t)
+	p := filepath.Join(w.checkout, "nodes", "mutable", "n", "releases")
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	os.WriteFile(p, []byte("# crate\n"+w.crate("v3.4.0")), 0o644)
+	if got, err := w.read(); err != nil || len(got) != 1 {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	os.WriteFile(p, []byte(w.crate("v3.4.0")+w.crate("v3.5.0")), 0o644)
+	if _, err := w.read(); err == nil || !strings.Contains(err.Error(), "listed twice") {
+		t.Fatalf("a name twice in the file: %v", err)
+	}
 }

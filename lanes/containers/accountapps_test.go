@@ -258,7 +258,7 @@ func TestAnAppThatLeavesAnAccountsGitIsStoppedAndRemovedFromIt(t *testing.T) {
 func TestCheckRefusesAnAccountsAppForWhatASystemAppsCheckRefuses(t *testing.T) {
 	cases := map[string]func(w *acctWorld){
 		"no pin in releases": func(w *acctWorld) {
-			os.Remove(w.checkout + "/nodes/mutable/n/releases")
+			w.git("releases", "other  sha-1  ghcr.io/example/other-quadlets  sha256:"+strings.Repeat("0", 64)+"\n")
 		},
 		"something in its folder that is not a drop-in": func(w *acctWorld) {
 			w.git("users/assembly/apps/shop/notes.txt", "x\n")
