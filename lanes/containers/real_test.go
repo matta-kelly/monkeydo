@@ -73,8 +73,8 @@ func TestRealPodGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cases) != 9 {
-		t.Fatalf("%d cases, not 9", len(cases))
+	if len(cases) != 10 {
+		t.Fatalf("%d cases, not 10", len(cases))
 	}
 	for _, c := range cases {
 		if !c.OK {

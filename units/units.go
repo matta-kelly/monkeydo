@@ -36,8 +36,11 @@ func Account(n node.Node, account string) Ctl {
 	}
 }
 
-// Restart restarts unit, and returns its restart count right after, the base Settle compares with.
+// Restart restarts unit (clearing the start counter first), and returns its restart count right after, the base Settle compares with.
 func Restart(ctx context.Context, ctl Ctl, unit string) (string, error) {
+	// a restart on purpose is no start the rate limit is for: a unit that systemd restarted by itself (Restart=always) in
+	// the last minutes would refuse it as "start request repeated too quickly", and a rollback would fail for it
+	ctl(ctx, "reset-failed", unit)
 	if _, err := ctl(ctx, "restart", unit); err != nil {
 		return "", err
 	}

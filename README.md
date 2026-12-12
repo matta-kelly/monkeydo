@@ -189,8 +189,11 @@ each gated pod:
   after it;
 - the same drop-in has the restarts: `Restart=always`, `RestartSec=5`, and `StartLimitBurst=5` in `StartLimitIntervalSec=600`.
   A pod that stops (its process crashes, it is killed) comes back, and one that cannot stay up ends failed after 5 starts in
-  10 minutes, where the alert on a failed unit sees it. For each key git sets, git's stands, and the lane writes only the
-  rest; if git sets `Restart=`, the restarts are git's whole;
+  10 minutes, where the alert on a failed unit sees it. They are written for every `.kube` whose pod has `restartPolicy:
+  Never`, gated or not, since Podman restarts nothing of it and a crash would leave it down; and for a gated pod of any
+  policy, whose unit ends inactive when Podman takes the container down. A pod with `Always` or `OnFailure` and no gate keeps
+  Podman's own restart, and gets none of these. For each key git sets, git's stands, and the lane writes only the rest; if
+  git sets `Restart=`, the restarts are git's whole;
 - a `TimeoutStartSec=` of git's stands, whatever it is. When it is shorter than the pod needs, the tick says so, by app
   and with both times, as one more of the lines below (systemd can end that start by its timeout, and the reason is then
   the timeout's). `infinity` is given what the probe needs;
@@ -306,6 +309,8 @@ git, then `podman pod rm -f`). It takes no lock of the tick's, so a tick runs be
   unit stays active and does not restart, and the container is `unhealthy`;
 - `crash-after-ready-comes-back-by-systemd`: the container is killed after READY, and the pod comes back through the
   unit's `Restart=always`, healthy, within the start limit;
+- `ungated-never-pod-comes-back-by-systemd`: a pod with no probe and no annotation, `restartPolicy: Never`, whose container
+  is killed: the unit comes back through the restarts the lane gave it, and the app runs;
 - `restart-always-kills-the-app`: what the gate replaces. The same pod with `restartPolicy: Always`, and git's
   `Restart=no` so the unit is as an app's was, and a probe that fails after READY: Podman restarts the container, the pod
   goes down and the unit ends inactive. The lane says why that is a risk. If a Podman no longer does this, the case fails,

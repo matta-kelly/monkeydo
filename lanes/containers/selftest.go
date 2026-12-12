@@ -51,6 +51,7 @@ const (
 	CaseProbeFails       = "probe-fails-after-ready-keeps-the-app"
 	CaseCrashRestarts    = "crash-after-ready-comes-back-by-systemd"
 	CaseAlwaysKills      = "restart-always-kills-the-app"
+	CaseUngatedNever     = "ungated-never-pod-comes-back-by-systemd"
 	CaseSlowStartDropIn  = "slow-start-gets-timeout-drop-in"
 	CaseCleanup          = "cleanup"
 	CaseSetup            = "setup"
@@ -119,6 +120,22 @@ spec:
         timeoutSeconds: 2
         failureThreshold: 3
 `, name, policy, image)
+}
+
+// selfTestPlainPod is a Pod with no probe and no annotation, so no gate, that stays up: restartPolicy Never leaves its
+// restarts to systemd.
+func selfTestPlainPod(name, image string) string {
+	return fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: %s
+      command: ["sh", "-c", "echo app is up >&2; sleep 600"]
+`, name, image)
 }
 
 // selfTestSlowPod is a Pod whose app is ready at 95s, past systemd's start timeout of 90s, with a start period of 100s.
@@ -305,6 +322,26 @@ func SelfTest(ctx context.Context, c SelfTestConfig) ([]Case, error) {
 		return nil
 	})
 	t.remove(crash)
+
+	// a pod with no gate and restartPolicy Never: Podman restarts nothing of it, so the lane gives its unit the restarts
+	plain := app + "plain"
+	t.deploy(plain, "")
+	run(CaseUngatedNever, func() error {
+		t.release(plain, selfTestPlainPod(plain, t.image))
+		if res := t.tick(plain); !res.OK() || !t.active(plain+".service") {
+			return fmt.Errorf("the pod did not start: %v", res.Failed)
+		}
+		ctr := plain + "-app"
+		t.podman("kill", ctr)
+		if !t.waitFor(2*time.Minute, func() bool {
+			state, _ := t.podman("inspect", ctr, "--format", "{{.State.Status}}")
+			return t.active(plain+".service") && strings.TrimSpace(state) == "running" && t.show(plain+".service", "NRestarts") != "0"
+		}) {
+			return fmt.Errorf("the pod did not come back: unit active %v, restarts %s, result %s", t.active(plain+".service"), t.show(plain+".service", "NRestarts"), t.show(plain+".service", "Result"))
+		}
+		return nil
+	})
+	t.remove(plain)
 
 	// what the gate replaces: with restartPolicy Always, Podman restarts the container whose probe fails, and the pod
 	// goes down with it. git says Restart=no, so the lane sets no restarts of its own and the unit is as an app's was

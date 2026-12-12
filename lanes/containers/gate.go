@@ -386,7 +386,7 @@ func systemdTime(v string) (time.Duration, error) {
 // secs is a duration as the lane writes it: whole seconds.
 func secs(d time.Duration) string { return fmt.Sprintf("%ds", int(d.Round(time.Second)/time.Second)) }
 
-// timeouts gives each gated .kube the start and the restarts it needs, in a drop-in of the lane's own. The gate holds
+// timeouts gives each .kube the start and the restarts it needs, in a drop-in of the lane's own. The gate holds
 // a start, and never acts on a running app: the pod's restartPolicy is Never (gaps says when it is not), so the health
 // check only marks the container, and systemd owns the restarts. So the drop-in sets, for each key git does not set:
 //
@@ -394,8 +394,11 @@ func secs(d time.Duration) string { return fmt.Sprintf("%ds", int(d.Round(time.S
 //     a start whose probe never passes, so it is set for every gated pod, not only for a slow one, and it is what the
 //     reason says ("within <TimeoutStartSec>");
 //   - Restart=always, RestartSec=5, and a limit of 5 starts in 10 minutes (StartLimitBurst, StartLimitIntervalSec): a pod
-//     that stops comes back, and one that cannot stay up ends failed, where the alert on a failed unit sees it. If git
-//     sets Restart itself, the restarts are git's whole, and the lane sets none of these.
+//     that stops comes back, and one that cannot stay up ends failed, where the alert on a failed unit sees it. It is set
+//     for a pod whose restartPolicy is Never, gated or not: Podman restarts nothing of it, so a crash would leave it down,
+//     and for a gated pod of any policy, whose unit ends inactive when Podman takes the container down. A pod that is
+//     neither (Always or OnFailure, with no gate) keeps Podman's own restart. If git sets Restart itself, the restarts are
+//     git's whole, and the lane sets none of these.
 //
 // A TimeoutStartSec of git's is left as it is (gaps says when it is shorter than the probe needs). It adds the drop-in
 // to want.
@@ -405,12 +408,12 @@ func timeouts(want map[string][]byte, owners map[string]engine.AppRef) error {
 		if err != nil {
 			return err
 		}
-		if !g.Gated() {
+		if !g.Gated() && g.Restart != "Never" {
 			continue
 		}
 		set := settings(want, file)
 		var unit, service []string
-		if !hasKey(set, "Service", "TimeoutStartSec") {
+		if g.Gated() && !hasKey(set, "Service", "TimeoutStartSec") {
 			service = append(service, fmt.Sprintf("TimeoutStartSec=%d", int(g.Need()/time.Second)))
 		}
 		if !hasKey(set, "Service", "Restart") {
@@ -428,8 +431,11 @@ func timeouts(want map[string][]byte, owners map[string]engine.AppRef) error {
 		if len(unit)+len(service) == 0 {
 			continue
 		}
-		text := "# monkeydo: the readiness gate holds a start and never acts on a running app. The start takes as long as its probe needs to fail, and " +
-			secs(Margin) + " more (initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds)), and systemd restarts a pod that stops\n"
+		text := "# monkeydo: systemd restarts a pod that stops, since Podman does not (restartPolicy Never) or the unit would end inactive.\n"
+		if g.Gated() {
+			text += "# The readiness gate holds a start and never acts on a running app: the start takes as long as its probe needs to fail, and " +
+				secs(Margin) + " more (initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds)).\n"
+		}
 		if len(unit) > 0 {
 			text += "[Unit]\n" + strings.Join(unit, "\n") + "\n"
 		}
