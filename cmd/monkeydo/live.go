@@ -18,7 +18,7 @@ import (
 const help = `monkeydo keeps a node true to git, and shows what runs on it now.
 
 The tick:
-  monkeydo run --checkout DIR --node mutable/<name> [--lanes files,...] [--root /] [--state /var/lib/monkeydo]
+  monkeydo run --checkout DIR --node mutable/<name> [--lanes files,...] [--root /] [--state /var/lib/monkeydo] [--textfile PATH|none]
   monkeydo check --checkout DIR --node mutable/<name> [--quadlet GENERATOR] [--releases OCI-LAYOUT]
   monkeydo pins --checkout DIR --node mutable/<name>
   monkeydo version

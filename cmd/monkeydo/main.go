@@ -68,6 +68,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	state := fl.String("state", "/var/lib/monkeydo", "where monkeydo keeps its record")
 	quadlet := fl.String("quadlet", "", "check: prove each render with this quadlet generator, as the node does")
 	fetched := fl.String("releases", "", "check: an OCI image layout holding the releases monkeydo pins names, fetched before the check")
+	textfile := fl.String("textfile", "", "run: where to write the units a node should have running, as metrics (default: monkeydo_units.prom in /var/lib/alloy/textfile under --root, when that folder is there; none: nowhere)")
 	laneList := fl.String("lanes", "files", "the lanes to run: accounts, files, packages, releases, secrets, containers, units. They run in that order, whatever order they are listed in")
 	if err := fl.Parse(args[1:]); err != nil {
 		return 2
@@ -229,6 +230,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "monkeydo: the tick's status: %v\n", err)
 		return 2
 	}
+	// the units it keeps and what systemd says of them, for the alert on a unit that is not running
+	writeExpected(context.Background(), n, src, rec, *root, *textfile, stderr)
 	// and its deployed events, for Loki
 	publish(res, tickRun{root: *root, state: *state, node: nodeName(*nodeDir), commit: commit, commitErr: commitErr, start: start, end: end, output: &output}, stderr)
 	if !res.OK() {

@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/matta-kelly/monkeydo/engine"
+	unitlane "github.com/matta-kelly/monkeydo/lanes/units"
 	"github.com/matta-kelly/monkeydo/node"
 	"github.com/matta-kelly/monkeydo/units"
 )
@@ -341,6 +342,14 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	}
 	changes := l.removals(sc, have, want)
 
+	// a unit git declares stopped (units/stops.go) is written and never restarted or started: the stop is the units lane's
+	stopped := unitlane.StoppedSet(src)
+	scopeName := unitlane.Root
+	if l.Account != "" {
+		scopeName = l.Account
+	}
+	held := func(name string) bool { _, ok := stopped[scopeName+"/"+Unit(name)]; return ok }
+
 	names := make([]string, 0, len(want))
 	for name := range want {
 		names = append(names, name)
@@ -372,11 +381,14 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 		if moved[name] {
 			// a drop-in restarts its unit itself only when the unit's own file stays: one that moves restarts it after
 			restarts := !dropIn(name) || !moved[base(name)]
-			changes = append(changes, &change{sc: sc, w: l.Window, file: name, keep: true, data: want[name], restarts: restarts, job: units.Job(want[base(name)]), app: owner(owners, name), gate: gateFor(want, name)})
+			changes = append(changes, &change{sc: sc, w: l.Window, file: name, keep: true, data: want[name], restarts: restarts, job: units.Job(want[base(name)]), app: owner(owners, name), gate: gateFor(want, name), held: held(name)})
 		}
 	}
 	for _, name := range same {
 		if ext := filepath.Ext(name); dropIn(name) || (ext != ".container" && ext != ".kube") || units.Job(want[name]) {
+			continue
+		}
+		if held(name) {
 			continue
 		}
 		if used := uses(want[name], moved); len(used) > 0 {
@@ -538,11 +550,12 @@ type change struct {
 	job      bool // its unit is a job, which its timer starts: never restarted here
 	app      *engine.AppRef
 	gate     Gate // of its .kube, when it is one
+	held     bool // its unit is declared stopped: it is written, never restarted
 }
 
 // restartsUnit is whether writing this path restarts its unit and watches it settle.
 func (c *change) restartsUnit() bool {
-	return c.keep && c.restarts && !c.job && restarted[filepath.Ext(base(c.file))]
+	return c.keep && c.restarts && !c.job && !c.held && restarted[filepath.Ext(base(c.file))]
 }
 
 func (c *change) Thing() string              { return c.sc.path(c.file) }
@@ -568,7 +581,7 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 			if err := c.reload(ctx); err != nil {
 				return err
 			}
-			if restarted[filepath.Ext(base(c.file))] && (!dropIn(c.file) || c.restarts) && !c.job {
+			if restarted[filepath.Ext(base(c.file))] && (!dropIn(c.file) || c.restarts) && !c.job && !c.held {
 				_, err := c.sc.ctl()(ctx, "restart", u)
 				return err
 			}

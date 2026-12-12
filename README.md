@@ -51,7 +51,7 @@ the tests hold each line to it, and fail when it is not there, so run them under
 | `releases` | `nodes/<node>/releases` | Software another repo's CI published, pinned by digest: a tarball's https URL and sha256, or an OCI artifact on a registry. Kept at `/usr/local/lib/<name>/<version>`, with `current` and `prev` links. A line's `bin=<path>[,<path>]` links each program from `/usr/local/bin` through `current`, so every shell finds it; a file there the lane did not link is never replaced |
 | `secrets` | `nodes/<node>/secrets/sealed/*.sops`, `nodes/<node>/secrets/files`, `nodes/<node>/secrets/openbao` | SOPS-sealed values, or values read from OpenBao, loaded as Podman secrets in root's Podman or an account's, their containers restarted on a change; or, where `files` lists them, written as files, mode 0600 |
 | `containers` | `nodes/<node>/`, `nodes/<node>/users/<account>/`, `nodes/<node>/apps/<app>/` | Quadlets for the system and for each account, in its own systemd; and each app's run files from its release, with the node's drop-ins |
-| `units` | `nodes/<node>/units` | systemd services and timers that run outside a container, enabled and running. Only units monkeydo started are ever stopped. A unit whose file left git is left clean: each tick resets the failed state of a not-found unit whose file git once declared for the node, and of no other |
+| `units` | `nodes/<node>/units` | systemd services and timers that run outside a container, enabled and running. Only units monkeydo started are ever stopped. A line `stop <unit> <reason>` keeps a unit stopped on purpose (below) A unit whose file left git is left clean: each tick resets the failed state of a not-found unit whose file git once declared for the node, and of no other |
 
 A release is proved by its digest before it is unpacked, and an archive path or link that leaves its folder is refused.
 The version before stays as `prev`, so a program still running from it keeps its files; older versions are removed.
@@ -242,6 +242,50 @@ The second is for a pod under `UserNS=auto` (in its file or a drop-in) that moun
 the data. `monkeydo check` prints the same lines. One constant, `refuseUngated` in `cmd/monkeydo/main.go` (off), turns every
 line into a refusal: the scope changes nothing until git has every gate, every `Never`, every `:U`, every start timeout and every probe that fits the tick.
 
+### Units that should run, and a stop on purpose
+
+An alert on a unit that failed sees only what systemd calls failed. A unit that stops cleanly ends inactive (exit 0) and stays
+so, and a unit that is not on the node is never seen at all. So each tick says which units should be running, and an alert
+asks which of them are not.
+
+Each tick, after its lanes, writes `monkeydo_units.prom` in Alloy's textfile folder (`/var/lib/alloy/textfile`, under
+`--root`; `--textfile PATH` or `none` to change it):
+
+```
+monkeydo_unit_expected{scope="root",unit="board.service"} 1
+monkeydo_unit_expected{scope="root",unit="old.service",reason="moved to the new host"} 0
+monkeydo_unit_state{scope="loke",unit="loke.service",state="active"} 1
+```
+
+- `monkeydo_unit_expected` is 1 for each unit the lanes keep that should be active: each `.container` and `.kube` the
+  containers lane renders (the system's, and each account's, apps included) and each unit the units lane lists, less what is
+  normally inactive. What is normally inactive is read from the unit as systemd has it, never from a list: a `Type=oneshot`
+  service that does not stay active (`RemainAfterExit=no`), and a service that a timer, a path or a socket starts
+  (`TriggeredBy`). A job (a Quadlet oneshot) is the same. A unit in git that systemd has not loaded is still expected, and
+  its state says `not-found`: it is the unit that is missing. A unit that left git has no series.
+- `monkeydo_unit_state` is each of those units' `ActiveState` in its own systemd, as monkeydo read it at the tick. It exists
+  because node_exporter's systemd collector reads only the system's systemd, and only names its filter lets through
+  (`[a-z][a-z0-9@_.-]{0,40}` and a unit suffix): an account's units (loke's, in `user@1001`) are not in `node_systemd_unit_state`
+  at all. For the system's units the alert reads node_exporter's own state, which is live; monkeydo's is as old as the tick.
+
+A stop on purpose is declared in git, in the node's `units` file, beside the units that run:
+
+```
+stop <unit> <reason>
+stop <account>/<unit> <reason>
+```
+
+The reason is required, in plain words. It is on the metric (cut to 60 characters), so a dashboard shows the stop with its
+reason, and nothing is only silenced in Grafana. A declared stop is any unit of the system's systemd, a Quadlet's as well as
+a listed one, or of an account's with the account before a slash. The units lane stops it when it runs, at every tick, and the
+containers lane writes its file when git changes it and never restarts or starts it. A unit cannot be both listed to run and
+declared stopped. When a `stop` line leaves git the units lane starts the unit once, since git no longer says it is stopped; an
+account that is not on the node yet holds its stop at a later tick.
+
+monkeydo does not start a unit that is inactive and not declared stopped: starting is the operator's act (`monkeydo restart`,
+after the operator says yes). `Restart=always` covers a crash: a gated pod gets it from the lane (above), and a unit that
+still stays down is an alert, which is what the metric is for.
+
 ### The self-test
 
 Crate's check cannot run the real-pod tests, and the Podman that matters is each node's own. So each node runs the same
@@ -283,7 +327,7 @@ as that account.
 ## Usage
 
 ```
-monkeydo run   --checkout DIR --node mutable/<name> [--lanes accounts,files,packages,releases,secrets,containers,units]
+monkeydo run   --checkout DIR --node mutable/<name> [--lanes accounts,files,packages,releases,secrets,containers,units] [--textfile PATH|none]
 monkeydo check --checkout DIR --node mutable/<name> [--quadlet GENERATOR] [--releases OCI-LAYOUT]
 monkeydo pins  --checkout DIR --node mutable/<name>
 monkeydo status [<scope>] [--json]

@@ -8,18 +8,18 @@
 // for it. A unit that failed and then lost its file stays "not-found, failed" until a reboot, so each tick resets
 // the failed state of a not-found unit whose file git once declared for this node, and never of any other.
 //
+// A line `stop <unit> <reason>` declares a unit stopped on purpose (stops.go).
+//
 // List a timer, not the oneshot service it fires: a oneshot ends inactive, so it would never read as healthy.
 package units
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/matta-kelly/monkeydo/engine"
@@ -40,42 +40,11 @@ type Lane struct {
 
 func (Lane) Name() string { return "units" }
 
-// Read is the node's unit list in git: a missing file is no units.
+// Read is the node's unit list in git: a missing file is no units. The file's stop lines are Stops', and are checked here
+// too, so a bad one is refused by the same read.
 func Read(src engine.Source) ([]string, error) {
-	f, err := os.Open(filepath.Join(src.Checkout, "nodes", src.Node, "units"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	seen := map[string]bool{}
-	var out []string
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if i := strings.Index(line, "#"); i >= 0 {
-			line = strings.TrimSpace(line[:i])
-		}
-		if line == "" {
-			continue
-		}
-		if !name.MatchString(line) {
-			return nil, fmt.Errorf("units: %q is not a service, timer, socket or path unit", line)
-		}
-		for _, no := range NotOwned {
-			if strings.HasPrefix(line, no) {
-				return nil, fmt.Errorf("units: %s is not monkeydo's to keep", line)
-			}
-		}
-		if !seen[line] {
-			seen[line] = true
-			out = append(out, line)
-		}
-	}
-	sort.Strings(out)
-	return out, sc.Err()
+	out, _, err := parse(src)
+	return out, err
 }
 
 // state is a unit as systemd has it.
@@ -107,12 +76,24 @@ func look(ctx context.Context, ctl sd.Ctl, unit string) (state, error) {
 	return st, nil
 }
 
-// Plan starts each listed unit that is not enabled and running, and stops each unit monkeydo started that left git.
+// Plan starts each listed unit that is not enabled and running, stops each unit monkeydo started that left git, and keeps
+// each unit git declares stopped stopped (stops.go).
 func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]engine.Change, []string, error) {
 	want, err := Read(src)
 	if err != nil {
 		return nil, nil, err
 	}
+	// what the record holds is units, and the markers of the stops it keeps
+	var markers []string
+	var units []string
+	for _, u := range owned {
+		if strings.HasPrefix(u, stopPrefix) {
+			markers = append(markers, u)
+		} else {
+			units = append(units, u)
+		}
+	}
+	owned = units
 	ctl := sd.System(l.Node)
 	was := map[string]bool{}
 	for _, u := range owned {
@@ -150,7 +131,12 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	if err != nil {
 		return nil, nil, err
 	}
-	return append(changes, resets...), keep, nil
+	changes = append(changes, resets...)
+	stops, stopKeep, err := l.stops(ctx, src, markers)
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(changes, stops...), append(keep, stopKeep...), nil
 }
 
 // resets names a reset of the failed state of each unit that is failed, has no unit file (not-found), and whose file
