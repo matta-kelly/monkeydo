@@ -45,7 +45,7 @@ the tests hold each line to it, and fail when it is not there, so run them under
 
 | Lane | Source in the repo | What it keeps |
 | --- | --- | --- |
-| `accounts` | `nodes/<node>/accounts` | Users with a home, subuid and subgid ranges, and linger, and groups with their members. Never deleted. The name `containers` is rootful Podman's range for `UserNS=auto`, with no user |
+| `accounts` | `nodes/<node>/accounts` | Users with a home, subuid and subgid ranges, linger, and the login shell git gives, and groups with their members. Never deleted. The name `containers` is rootful Podman's range for `UserNS=auto`, with no user |
 | `files` | `nodes/_shared/etc/`, `nodes/<node>/etc/` | Files under `/etc`, each with the reload its kind needs. A changed unit file reloads systemd and restarts the unit if it runs. A file in `tmpfiles.d/` is applied with `systemd-tmpfiles --create`, so its folder exists at once, not only at the next boot. A file in `sudoers.d/` is mode 0440, its name has no dot, and `visudo -cf` proves it before it is in place, since one bad file stops all of sudo |
 | `packages` | `nodes/<node>/packages` | Debian packages. Only packages monkeydo installed are ever removed |
 | `releases` | `nodes/<node>/releases/<name>` | Software another repo's CI published, pinned by digest: a tarball's https URL and sha256, or an OCI artifact on a registry. Kept at `/usr/local/lib/<name>/<version>`, with `current` and `prev` links. A line's `bin=<path>[,<path>]` links each program from `/usr/local/bin` through `current`, so every shell finds it; a file there the lane did not link is never replaced |
@@ -71,6 +71,12 @@ A job is a container its timer starts, as a CronJob is to a Deployment: a Quadle
 `RemainAfterExit=yes` and no `[Install]`, beside a timer in `etc/systemd/system/` that `units` lists. A change to the
 job, or to a secret it claims, is written and never starts it: its next run takes the change, and a run that fails
 leaves its unit failed.
+
+A line `<name> [shell=<path>]` in `accounts` declares an account, as `assembly shell=/bin/bash`. A new account gets
+the shell its line gives, or `/usr/sbin/nologin` when the line gives none. An account that exists is set to its line's
+shell at each tick (`usermod --shell`), so a shell changed by hand goes back to git's; a line with no shell leaves an
+existing account's shell as it is. The shell must be in the node's `/etc/shells`, as chsh(1) requires, or the change
+fails before it touches the account. An account declared twice is an error.
 
 A line `group <name> [<member>,<member>...]` in `accounts` declares a group, as `group crate-logs core,assembly`. A group
 that is missing is created (`groupadd --system`), and each declared member is added (`gpasswd`). The lane adds the

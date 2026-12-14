@@ -21,6 +21,7 @@ type host struct {
 	t        *testing.T
 	n        *node.Fake
 	users    map[string]bool
+	shells   map[string]string // account -> its passwd shell
 	linger   map[string]bool
 	autoSub  bool                // useradd gives the account a range itself
 	noLinger bool                // enable-linger "succeeds" but does nothing
@@ -67,16 +68,20 @@ func (h *host) do(line string, _ []byte) (string, error, bool) {
 		return "", nil, true
 	case f[0] == "getent":
 		if h.users[f[2]] {
-			return f[2] + ":x:1001:1001::/home/" + f[2] + ":/usr/sbin/nologin", nil, true
+			return f[2] + ":x:1001:1001::/home/" + f[2] + ":" + h.shells[f[2]], nil, true
 		}
 		return "", errors.New("exit status 2"), true
 	case f[0] == "useradd":
 		a := f[len(f)-1]
 		h.users[a] = true
+		h.shells[a] = f[3] // useradd --create-home --shell <shell> <name>
 		if h.autoSub {
 			h.appendRange("/etc/subuid", a, 900000)
 			h.appendRange("/etc/subgid", a, 900000)
 		}
+		return "", nil, true
+	case f[0] == "usermod" && f[1] == "--shell":
+		h.shells[f[3]] = f[2]
 		return "", nil, true
 	case f[0] == "usermod":
 		var start int
@@ -115,7 +120,7 @@ type world struct {
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	n := &node.Fake{Root: t.TempDir()}
-	h := &host{t: t, n: n, users: map[string]bool{}, linger: map[string]bool{}, groups: map[string][]string{}}
+	h := &host{t: t, n: n, users: map[string]bool{}, shells: map[string]string{}, linger: map[string]bool{}, groups: map[string][]string{}}
 	n.Do = h.do
 	rec, err := engine.LoadRecord(filepath.Join(t.TempDir(), "record.json"))
 	if err != nil {
@@ -124,6 +129,11 @@ func newWorld(t *testing.T) *world {
 	h.appendRange("/etc/subuid", "core", 100000)
 	h.appendRange("/etc/subgid", "core", 100000)
 	h.users["core"] = true
+	h.shells["core"] = "/usr/sbin/nologin"
+	os.MkdirAll(n.Path("/etc"), 0o755)
+	if err := os.WriteFile(n.Path("/etc/shells"), []byte("# /etc/shells: valid login shells\n/bin/sh\n/bin/bash\n/usr/bin/bash\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	return &world{t: t, checkout: t.TempDir(), host: h, rec: rec}
 }
 
@@ -384,6 +394,94 @@ func TestAGroupThatExistsIsNotMadeAgain(t *testing.T) {
 
 func TestABadGroupLineIsRefused(t *testing.T) {
 	for _, bad := range []string{"group", "group root core", "group g a b", "group g root", "group g a\ngroup g b"} {
+		w := newWorld(t)
+		w.list(bad + "\n")
+		if res := w.tick(); res.OK() {
+			t.Fatalf("%q was accepted", bad)
+		}
+	}
+}
+
+func TestANewAccountGetsTheShellItsLineGives(t *testing.T) {
+	w := newWorld(t)
+	w.list("assembly shell=/bin/bash\nlandl-db\n")
+
+	res := w.tick()
+
+	if !res.OK() || w.host.shells["assembly"] != "/bin/bash" || w.host.shells["landl-db"] != "/usr/sbin/nologin" {
+		t.Fatalf("ok %v, shells %v; log:\n%s", res.OK(), w.host.shells, w.log.String())
+	}
+	if res := w.tick(); !res.OK() || w.log.Len() != 0 {
+		t.Fatalf("a second tick: ok %v, log %q", res.OK(), w.log.String())
+	}
+}
+
+func TestAnAccountsShellIsBroughtBackToItsLine(t *testing.T) {
+	w := newWorld(t)
+	w.host.linger["core"] = true
+	w.list("core shell=/bin/bash\n")
+
+	res := w.tick()
+
+	if !res.OK() || w.host.shells["core"] != "/bin/bash" {
+		t.Fatalf("ok %v, shell %q; log:\n%s", res.OK(), w.host.shells["core"], w.log.String())
+	}
+	for _, c := range w.host.n.Calls() {
+		if strings.HasPrefix(c, "useradd") || strings.HasPrefix(c, "userdel") || strings.HasPrefix(c, "loginctl enable-linger") {
+			t.Fatalf("only the shell was to change: %s", c)
+		}
+	}
+	// a shell changed by hand goes back to git's at the next tick
+	w.host.shells["core"] = "/bin/sh"
+	if res := w.tick(); !res.OK() || w.host.shells["core"] != "/bin/bash" {
+		t.Fatalf("drift: ok %v, shell %q", res.OK(), w.host.shells["core"])
+	}
+}
+
+func TestALineWithNoShellLeavesAnAccountsShellAsItIs(t *testing.T) {
+	w := newWorld(t)
+	w.host.linger["core"] = true
+	w.host.shells["core"] = "/bin/bash"
+	w.list("core\n")
+
+	res := w.tick()
+
+	if !res.OK() || w.host.shells["core"] != "/bin/bash" {
+		t.Fatalf("ok %v, shell %q; want bash kept", res.OK(), w.host.shells["core"])
+	}
+	for _, c := range w.host.n.Calls() {
+		if strings.HasPrefix(c, "usermod") {
+			t.Fatalf("an account with no shell in git was changed: %s", c)
+		}
+	}
+}
+
+func TestAShellTheNodeDoesNotListIsRefusedAndTheAccountKept(t *testing.T) {
+	w := newWorld(t)
+	w.host.linger["core"] = true
+	w.host.shells["core"] = "/bin/bash"
+	w.list("core shell=/usr/bin/fish\nlandl-db shell=/usr/bin/fish\n")
+
+	res := w.tick()
+
+	if res.OK() || w.host.shells["core"] != "/bin/bash" || w.host.users["landl-db"] {
+		t.Fatalf("ok %v, core's shell %q, landl-db made %v; want refused, nothing touched", res.OK(), w.host.shells["core"], w.host.users["landl-db"])
+	}
+}
+
+func TestAShellThatDoesNotTakeIsPutBack(t *testing.T) {
+	w := newWorld(t)
+	w.host.noLinger = true
+	w.host.shells["core"] = "/bin/sh"
+	w.list("core shell=/bin/bash\n")
+
+	if res := w.tick(); res.OK() || w.host.shells["core"] != "/bin/sh" {
+		t.Fatalf("ok %v, shell %q; want the change rolled back to /bin/sh", res.OK(), w.host.shells["core"])
+	}
+}
+
+func TestABadShellLineIsRefused(t *testing.T) {
+	for _, bad := range []string{"core bash", "core shell=bin/bash", "core shell=", "core shell=/bin/../tmp/x", "core shell=/bin/bash x", "containers shell=/bin/bash", "core\ncore shell=/bin/bash"} {
 		w := newWorld(t)
 		w.list(bad + "\n")
 		if res := w.tick(); res.OK() {

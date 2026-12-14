@@ -1,7 +1,13 @@
 // Package accounts is the lane for the accounts a node's rootless apps run as. git lists them in
-// nodes/<node>/accounts, one name a line. Each account exists, has a home, has its own subuid and subgid range for
+// nodes/<node>/accounts, one account a line. Each account exists, has a home, has its own subuid and subgid range for
 // rootless podman, and lingers, so its services run with no one logged in. An account that leaves git is no longer
 // kept, and is left in place: its home holds an app's data, so monkeydo never deletes it.
+//
+// An account's line may give its login shell: "<name> shell=<path>", as "assembly shell=/bin/bash". A new account gets
+// the shell its line gives, or /usr/sbin/nologin when it gives none. An account that exists is set to the shell its line
+// gives at each tick (usermod --shell), so a shell changed by hand goes back to git's; a line with no shell leaves an
+// existing account's shell as it is. A shell must be in the node's /etc/shells, as chsh(1) requires, or the change fails
+// before it touches the account.
 //
 // The name containers is not an account: it is the range rootful Podman gives each container with UserNS=auto
 // (podman-run(1)), at the place its manual names. The lane writes its line in /etc/subuid and /etc/subgid and makes no
@@ -40,7 +46,13 @@ const (
 	poolCount = 2147483648
 )
 
-var name = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+// NoLogin is the shell of a new account whose line gives none: it runs services and takes no login.
+const NoLogin = "/usr/sbin/nologin"
+
+var (
+	name  = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+	shell = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
+)
 
 // Lane is the accounts lane on one node.
 type Lane struct {
@@ -55,14 +67,20 @@ type Group struct {
 	Members []string
 }
 
+// Account is an account git declares, and the login shell its line gives: empty for none.
+type Account struct {
+	Name  string
+	Shell string
+}
+
 // Read is the node's account list in git: a missing file is no accounts.
-func Read(src engine.Source) ([]string, error) {
+func Read(src engine.Source) ([]Account, error) {
 	accts, _, err := parse(src)
 	return accts, err
 }
 
 // parse reads the node's accounts file: its accounts, and its groups.
-func parse(src engine.Source) ([]string, []Group, error) {
+func parse(src engine.Source) ([]Account, []Group, error) {
 	f, err := os.Open(filepath.Join(src.Checkout, "nodes", src.Node, "accounts"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
@@ -73,7 +91,7 @@ func parse(src engine.Source) ([]string, []Group, error) {
 	defer f.Close()
 	seen := map[string]bool{}
 	groups := map[string]*Group{}
-	var out []string
+	var out []Account
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -94,21 +112,46 @@ func parse(src engine.Source) ([]string, []Group, error) {
 			groups[g.Name] = &g
 			continue
 		}
-		if !name.MatchString(line) || line == "root" {
-			return nil, nil, fmt.Errorf("accounts: %q is not an account monkeydo may keep", line)
+		a, err := parseAccount(strings.Fields(line))
+		if err != nil {
+			return nil, nil, fmt.Errorf("accounts: %q: %w", line, err)
 		}
-		if !seen[line] {
-			seen[line] = true
-			out = append(out, line)
+		if seen[a.Name] {
+			return nil, nil, fmt.Errorf("accounts: account %q is declared twice", a.Name)
 		}
+		seen[a.Name] = true
+		out = append(out, a)
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	var gs []Group
 	for _, g := range groups {
 		gs = append(gs, *g)
 	}
 	sort.Slice(gs, func(i, j int) bool { return gs[i].Name < gs[j].Name })
 	return out, gs, sc.Err()
+}
+
+// parseAccount reads an account's line: a name, and an optional "shell=<path>". The containers range has no user, so
+// it has no shell.
+func parseAccount(f []string) (Account, error) {
+	if len(f) > 2 {
+		return Account{}, errors.New(`want "<name> [shell=<path>]"`)
+	}
+	a := Account{Name: f[0]}
+	if !name.MatchString(a.Name) || a.Name == "root" {
+		return Account{}, fmt.Errorf("%q is not an account monkeydo may keep", a.Name)
+	}
+	if len(f) == 2 {
+		s, ok := strings.CutPrefix(f[1], "shell=")
+		if !ok || !shell.MatchString(s) || strings.Contains(s, "..") {
+			return Account{}, fmt.Errorf(`%q is not "shell=<absolute path>"`, f[1])
+		}
+		if a.Name == pool {
+			return Account{}, fmt.Errorf("%s is a range, not a user, so it has no shell", pool)
+		}
+		a.Shell = s
+	}
+	return a, nil
 }
 
 // parseGroup reads the fields after "group": a name, and an optional comma list of members.
@@ -136,22 +179,25 @@ func parseGroup(f []string) (Group, error) {
 	return g, nil
 }
 
-// Plan names each listed account that is missing, or lacks its range or linger, and each kept account that left git.
+// Plan names each listed account that is missing, lacks its range or linger, or has a shell other than its line gives,
+// and each kept account that left git.
 func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]engine.Change, []string, error) {
-	want, groups, err := parse(src)
+	accts, groups, err := parse(src)
 	if err != nil {
 		return nil, nil, err
 	}
 	var changes []engine.Change
+	var want []string
 	listed := map[string]bool{}
-	for _, a := range want {
-		listed[a] = true
-		s, err := look(ctx, l.Node, a)
+	for _, a := range accts {
+		listed[a.Name] = true
+		want = append(want, a.Name)
+		s, err := look(ctx, l.Node, a.Name)
 		if err != nil {
 			return nil, nil, err
 		}
-		if !s.ok() {
-			changes = append(changes, &change{n: l.Node, account: a, keep: true, was: s})
+		if !s.ok(a.Shell) {
+			changes = append(changes, &change{n: l.Node, account: a.Name, shell: a.Shell, keep: true, was: s})
 		}
 	}
 	var things []string
@@ -169,20 +215,28 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	return append(changes, gchanges...), append(want, gwant...), nil
 }
 
-// state is what the node has of an account.
+// state is what the node has of an account: shell is its passwd's, empty for none.
 type state struct {
 	exists, subuid, subgid, linger bool
+	shell                          string
 }
 
-func (s state) ok() bool { return s.exists && s.subuid && s.subgid && s.linger }
+// ok says whether the account is as git declares it: shell is the line's, and empty asks for none.
+func (s state) ok(shell string) bool {
+	return s.exists && s.subuid && s.subgid && s.linger && (shell == "" || s.shell == shell)
+}
 
 func look(ctx context.Context, n node.Node, a string) (state, error) {
 	var s state
 	if a == pool {
 		// the pool is its two ranges only: no user, so nothing to exist or linger
 		s.exists, s.linger = true, true
-	} else if _, err := n.Run(ctx, "getent", "passwd", a); err == nil {
+	} else if out, err := n.Run(ctx, "getent", "passwd", a); err == nil {
 		s.exists = true
+		// name:x:uid:gid:gecos:home:shell
+		if f := strings.Split(strings.TrimSpace(out), ":"); len(f) == 7 {
+			s.shell = f[6]
+		}
 	}
 	var err error
 	if s.subuid, err = hasRange(n, "/etc/subuid", a); err != nil {
@@ -281,6 +335,7 @@ func addPool(n node.Node, file string) error {
 type change struct {
 	n       node.Node
 	account string
+	shell   string // the line's shell, empty for none
 	keep    bool
 	was     state
 }
@@ -288,7 +343,8 @@ type change struct {
 func (c *change) Thing() string { return c.account }
 func (c *change) Owned() bool   { return c.keep }
 
-// Fix makes what the account lacks. An account that left git is left in place, with nothing run.
+// Fix makes what the account lacks, and sets its shell to the line's. An account that left git is left in place, with
+// nothing run.
 func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 	if !c.keep {
 		return func(context.Context) error { return nil }, nil
@@ -296,19 +352,37 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 	if c.account == pool {
 		return c.fixPool()
 	}
-	made := false
+	if c.shell != "" {
+		if err := listed(c.n, c.shell); err != nil {
+			return nil, err
+		}
+	}
+	made, reshelled := false, false
 	undo := func(ctx context.Context) error {
 		if made {
 			_, err := c.n.Run(ctx, "userdel", c.account)
 			return err
 		}
+		if reshelled {
+			_, err := c.n.Run(ctx, "usermod", "--shell", c.was.shell, c.account)
+			return err
+		}
 		return nil
 	}
 	if !c.was.exists {
-		if _, err := c.n.Run(ctx, "useradd", "--create-home", "--shell", "/usr/sbin/nologin", c.account); err != nil {
+		sh := c.shell
+		if sh == "" {
+			sh = NoLogin
+		}
+		if _, err := c.n.Run(ctx, "useradd", "--create-home", "--shell", sh, c.account); err != nil {
 			return undo, err
 		}
 		made = true
+	} else if c.shell != "" && c.was.shell != c.shell {
+		if _, err := c.n.Run(ctx, "usermod", "--shell", c.shell, c.account); err != nil {
+			return undo, err
+		}
+		reshelled = true
 	}
 	// useradd may give the account a range itself (login.defs SUB_UID_COUNT); only a missing one is added
 	for _, f := range []struct{ file, flag string }{{"/etc/subuid", "--add-subuids"}, {"/etc/subgid", "--add-subgids"}} {
@@ -378,7 +452,7 @@ func (c *change) fixPool() (engine.Undo, error) {
 	return undo, nil
 }
 
-// Healthy reads the account back: it exists, has both ranges, and lingers.
+// Healthy reads the account back: it exists, has both ranges, lingers, and has the line's shell.
 func (c *change) Healthy(ctx context.Context) error {
 	if !c.keep {
 		return nil
@@ -387,10 +461,27 @@ func (c *change) Healthy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !s.ok() {
-		return fmt.Errorf("%s after the change: exists %v, subuid %v, subgid %v, linger %v", c.account, s.exists, s.subuid, s.subgid, s.linger)
+	if !s.ok(c.shell) {
+		return fmt.Errorf("%s after the change: exists %v, subuid %v, subgid %v, linger %v, shell %q (want %q)", c.account, s.exists, s.subuid, s.subgid, s.linger, s.shell, c.shell)
 	}
 	return nil
+}
+
+// listed proves a shell before an account is given it: it is in the node's /etc/shells, as chsh(1) requires of a login
+// shell, so a shell the node lacks never locks an account out.
+func listed(n node.Node, sh string) error {
+	f, ok, err := node.Read(n, "/etc/shells")
+	if err != nil {
+		return err
+	}
+	if ok {
+		for _, line := range strings.Split(string(f.Data), "\n") {
+			if strings.TrimSpace(line) == sh {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("shell %s is not in the node's /etc/shells", sh)
 }
 
 // planGroups names each declared group that is missing, each declared member the group lacks, and each member the lane

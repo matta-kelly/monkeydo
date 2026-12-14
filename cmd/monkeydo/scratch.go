@@ -35,7 +35,11 @@ func scratch(ctx context.Context, src engine.Source, blobs string) (node.Real, f
 	}
 	var passwd strings.Builder
 	for i, a := range accts {
-		fmt.Fprintf(&passwd, "%s:x:%d:%d::/home/%s:/usr/sbin/nologin\n", a, 2000+i, 2000+i, a)
+		sh := a.Shell
+		if sh == "" {
+			sh = accounts.NoLogin
+		}
+		fmt.Fprintf(&passwd, "%s:x:%d:%d::/home/%s:%s\n", a.Name, 2000+i, 2000+i, a.Name, sh)
 	}
 	if err := node.Write(n, "/etc/passwd", node.File{Data: []byte(passwd.String()), Mode: 0o644}); err != nil {
 		return fail(err)
