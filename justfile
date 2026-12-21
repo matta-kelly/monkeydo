@@ -9,7 +9,7 @@ check:
     scripts/check.sh
 
 # The real-pod tests: they need rootless Podman and the user's own systemd, which the check's container lacks, so run them on
-# a machine that has both. They fail when either is missing, and they take about 4 minutes.
+# a machine that has both. They fail when either is missing, and they take about 8 minutes.
 check-podman:
     MONKEYDO_REAL_PODMAN=1 go test ./lanes/containers -run 'Real' -v -timeout 15m
 
