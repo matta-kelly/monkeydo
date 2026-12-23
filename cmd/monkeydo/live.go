@@ -135,7 +135,7 @@ func answer(stdout, stderr io.Writer, asJSON bool, out any, err error) int {
 			e = &live.Error{Outcome: "failed", Reason: err.Error()}
 		}
 		if asJSON {
-			json.NewEncoder(stdout).Encode(e)
+			_ = json.NewEncoder(stdout).Encode(e)
 		} else {
 			fmt.Fprintf(stderr, "monkeydo: %s: %s\n", e.Outcome, e.Reason)
 		}
@@ -144,7 +144,7 @@ func answer(stdout, stderr io.Writer, asJSON bool, out any, err error) int {
 	if asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		enc.Encode(out)
+		_ = enc.Encode(out)
 	} else {
 		fmt.Fprint(stdout, live.Text(out))
 	}

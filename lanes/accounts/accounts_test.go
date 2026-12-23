@@ -30,13 +30,13 @@ type host struct {
 
 func (h *host) appendRange(file, name string, start int) {
 	p := h.n.Path(file)
-	os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
 	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	fmt.Fprintf(f, "%s:%d:%d\n", name, start, rangeSize)
-	f.Close()
+	_, _ = fmt.Fprintf(f, "%s:%d:%d\n", name, start, rangeSize)
+	_ = f.Close()
 }
 
 func (h *host) do(line string, _ []byte) (string, error, bool) {
@@ -85,7 +85,7 @@ func (h *host) do(line string, _ []byte) (string, error, bool) {
 		return "", nil, true
 	case f[0] == "usermod":
 		var start int
-		fmt.Sscanf(f[2], "%d-", &start)
+		_, _ = fmt.Sscanf(f[2], "%d-", &start)
 		file := "/etc/subuid"
 		if f[1] == "--add-subgids" {
 			file = "/etc/subgid"
@@ -130,7 +130,7 @@ func newWorld(t *testing.T) *world {
 	h.appendRange("/etc/subgid", "core", 100000)
 	h.users["core"] = true
 	h.shells["core"] = "/usr/sbin/nologin"
-	os.MkdirAll(n.Path("/etc"), 0o755)
+	_ = os.MkdirAll(n.Path("/etc"), 0o755)
 	if err := os.WriteFile(n.Path("/etc/shells"), []byte("# /etc/shells: valid login shells\n/bin/sh\n/bin/bash\n/usr/bin/bash\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func newWorld(t *testing.T) *world {
 
 func (w *world) list(content string) {
 	p := filepath.Join(w.checkout, "nodes", "mutable", "n", "accounts")
-	os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		w.t.Fatal(err)
 	}

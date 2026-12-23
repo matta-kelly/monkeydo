@@ -258,7 +258,7 @@ func (b *bao) read(ctx context.Context, path, field string) ([]byte, error) {
 // revoke ends the token. A token that outlives it expires on its own, so a failure is ignored.
 func (b *bao) revoke(ctx context.Context) {
 	if b.token != "" {
-		b.call(ctx, http.MethodPost, "auth/token/revoke-self", nil)
+		_, _ = b.call(ctx, http.MethodPost, "auth/token/revoke-self", nil)
 		b.token = ""
 	}
 }

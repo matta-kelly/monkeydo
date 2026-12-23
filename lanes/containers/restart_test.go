@@ -46,20 +46,20 @@ func TestSystemdOwnsTheRestartsOfAGatedPodUnlessGitDoes(t *testing.T) {
 
 	// git's Restart= is the whole of the restarts: the lane sets the start, and none of them
 	own := render(sysmanticYaml, map[string]string{"app.kube.d/node.conf": "[Service]\nRestart=on-failure\n"})
-	timeouts(own, nil)
+	_ = timeouts(own, nil)
 	drop = string(own["app.kube.d/"+readinessDropIn])
 	if !strings.Contains(drop, "TimeoutStartSec=78") || strings.Contains(drop, "Restart") || strings.Contains(drop, "StartLimit") {
 		t.Errorf("git set Restart: %q", drop)
 	}
 	// git sets the limits and the start: nothing is left for the lane to write, beyond RestartSec
 	all := render(sysmanticYaml, map[string]string{"app.kube.d/node.conf": "[Unit]\nStartLimitBurst=3\nStartLimitIntervalSec=60\n[Service]\nTimeoutStartSec=2min\nRestart=always\nRestartSec=1\n"})
-	timeouts(all, nil)
+	_ = timeouts(all, nil)
 	if _, ok := all["app.kube.d/"+readinessDropIn]; ok {
 		t.Errorf("git sets all of it, and the lane wrote %q", all["app.kube.d/"+readinessDropIn])
 	}
 	// no gate, no drop-in
 	none := render(boardYaml, nil)
-	timeouts(none, nil)
+	_ = timeouts(none, nil)
 	if len(none) != 2 {
 		t.Errorf("an ungated pod got a drop-in")
 	}
@@ -83,13 +83,13 @@ func TestAPodThatIsNeverGetsTheRestartsOfSystemdWithOrWithoutAGate(t *testing.T)
 	}
 	// no probe at all is the same
 	bare := render("apiVersion: v1\nkind: Pod\nmetadata:\n  name: x\nspec:\n  restartPolicy: Never\n  containers:\n    - name: x\n      image: y\n", nil)
-	timeouts(bare, nil)
+	_ = timeouts(bare, nil)
 	if !strings.Contains(string(bare["app.kube.d/"+readinessDropIn]), "Restart=always") {
 		t.Errorf("a pod with no probe and Never has no restarts: %q", bare)
 	}
 	// git's Restart= is the whole of them, and the ungated pod gets nothing then
 	own := render(ungated, map[string]string{"app.kube.d/node.conf": "[Service]\nRestart=on-failure\n"})
-	timeouts(own, nil)
+	_ = timeouts(own, nil)
 	if _, ok := own["app.kube.d/"+readinessDropIn]; ok {
 		t.Errorf("git sets Restart, and the lane wrote %q", own["app.kube.d/"+readinessDropIn])
 	}
@@ -100,14 +100,14 @@ func TestAPodThatIsNeverGetsTheRestartsOfSystemdWithOrWithoutAGate(t *testing.T)
 			y = strings.Replace(boardYaml, "  restartPolicy: Always\n", "", 1)
 		}
 		keeps := render(y, nil)
-		timeouts(keeps, nil)
+		_ = timeouts(keeps, nil)
 		if len(keeps) != 2 {
 			t.Errorf("restartPolicy %q, no gate: the lane wrote %q", policy, keeps["app.kube.d/"+readinessDropIn])
 		}
 	}
 	// a gated pod of any policy keeps the restarts: with Always its unit ends inactive when Podman takes the container down
 	always := render(strings.Replace(sysmanticYaml, "restartPolicy: Never", "restartPolicy: Always", 1), nil)
-	timeouts(always, nil)
+	_ = timeouts(always, nil)
 	if !strings.Contains(string(always["app.kube.d/"+readinessDropIn]), "Restart=always") {
 		t.Errorf("a gated pod with Always has no restarts")
 	}

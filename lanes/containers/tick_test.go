@@ -53,12 +53,12 @@ func TestTheTickLimitIsReadFromTheCheckoutsUnit(t *testing.T) {
 		t.Fatalf("no file: %s", got)
 	}
 	unit := filepath.Join(src.Checkout, tickUnit)
-	os.MkdirAll(filepath.Dir(unit), 0o755)
-	os.WriteFile(unit, []byte("[Service]\nType=oneshot\n# a hung fetch\nTimeoutStartSec=10min\nExecStart=x\n"), 0o644)
+	_ = os.MkdirAll(filepath.Dir(unit), 0o755)
+	_ = os.WriteFile(unit, []byte("[Service]\nType=oneshot\n# a hung fetch\nTimeoutStartSec=10min\nExecStart=x\n"), 0o644)
 	if got := tickLimit(src); got != 10*time.Minute {
 		t.Fatalf("unit: %s", got)
 	}
-	os.WriteFile(unit, []byte("[Service]\nType=oneshot\n"), 0o644)
+	_ = os.WriteFile(unit, []byte("[Service]\nType=oneshot\n"), 0o644)
 	if got := tickLimit(src); got != 0 {
 		t.Fatalf("a unit with no limit: %s", got)
 	}

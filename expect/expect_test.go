@@ -43,7 +43,7 @@ func machine(t *testing.T, dir string, system, loke map[string]props) *node.Fake
 func git(t *testing.T, checkout, rel, content string) {
 	t.Helper()
 	p := filepath.Join(checkout, "nodes", "mutable", "n", rel)
-	os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestAUnitRemovedFromGitIsNoLongerSaid(t *testing.T) {
 	if !strings.Contains(Text(before), `unit="api.service"`) {
 		t.Fatal("api.service is not said while git has it")
 	}
-	os.Remove(filepath.Join(checkout, "nodes", "mutable", "n", "api.container"))
+	_ = os.Remove(filepath.Join(checkout, "nodes", "mutable", "n", "api.container"))
 	after, err := Collect(context.Background(), n, src, nil)
 	if err != nil || strings.Contains(Text(after), `unit="api.service"`) {
 		t.Fatalf("a removed unit is still said (%v):\n%s", err, Text(after))

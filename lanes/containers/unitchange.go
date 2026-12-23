@@ -113,7 +113,7 @@ func (c *unitChange) Fix(ctx context.Context) (engine.Undo, error) {
 		u := Unit(c.file)
 		existed := c.back[c.file].had || !c.moved(c.file)
 		if !existed {
-			c.sc.ctl()(ctx, "stop", u)
+			_, _ = c.sc.ctl()(ctx, "stop", u)
 		}
 		// the files a restart needs come first, the Quadlet file last: a drop-in's folder goes with its last drop-in
 		names := c.names()

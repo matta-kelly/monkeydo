@@ -42,10 +42,10 @@ func (w *world) accounts(names ...string) map[string]string {
 				data, err := os.ReadFile(full)
 				return string(data), err, true
 			case "rm":
-				os.Remove(full)
+				_ = os.Remove(full)
 				return "", nil, true
 			case "sh":
-				os.MkdirAll(filepath.Dir(full), 0o700)
+				_ = os.MkdirAll(filepath.Dir(full), 0o700)
 				wroteAs[path] = acct
 				return "", os.WriteFile(full, stdin, 0o600), true
 			}
@@ -57,7 +57,7 @@ func (w *world) accounts(names ...string) map[string]string {
 
 func (w *world) files(content string) {
 	p := filepath.Join(w.checkout, "nodes", "mutable", "n", "secrets", "files")
-	os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		w.t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestARootFileWithTheWrongModeIsWrittenAgain(t *testing.T) {
 	w.seal("ghcr-auth", "sealed:"+auth)
 	w.files("ghcr-auth /etc/dazoo/registry-auth.json\n")
 	w.tick()
-	os.Chmod(w.node.Path("/etc/dazoo/registry-auth.json"), 0o644)
+	_ = os.Chmod(w.node.Path("/etc/dazoo/registry-auth.json"), 0o644)
 	if res := w.tick(); !res.OK() || !strings.Contains(w.log.String(), "registry-auth.json: ok") {
 		t.Fatalf("log:\n%s", w.log.String())
 	}

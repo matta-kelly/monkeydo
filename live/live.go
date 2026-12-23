@@ -165,7 +165,7 @@ func (l Live) units(ctx context.Context, scope string) ([]Unit, error) {
 	}
 	lane := containers.Lane{Node: l.N, Account: account}
 	declared, err := lane.Install(ctx, l.Src)
-	if err != nil && !errors.Is(err, containers.NothingToInstall) {
+	if err != nil && !errors.Is(err, containers.ErrNothingToInstall) {
 		return nil, fmt.Errorf("what git declares for %s: %v", scope, err)
 	}
 	for file, data := range declared {
@@ -244,7 +244,7 @@ func (l Live) show(ctx context.Context, scope string, u *Unit) error {
 		case "Result":
 			u.Result = v
 		case "NRestarts":
-			fmt.Sscan(v, &u.Restarts)
+			_, _ = fmt.Sscan(v, &u.Restarts)
 		case "StateChangeTimestamp":
 			u.Since = v
 		}

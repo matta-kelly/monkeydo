@@ -36,19 +36,19 @@ func archive(t *testing.T, gz bool, files map[string]string) []byte {
 	}
 	for name, content := range files {
 		if target, ok := strings.CutPrefix(content, "->"); ok {
-			w.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeSymlink, Linkname: target})
+			_ = w.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeSymlink, Linkname: target})
 			continue
 		}
 		mode := int64(0o644)
 		if n, ok := strings.CutSuffix(name, "*"); ok {
 			name, mode = n, 0o755
 		}
-		w.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: int64(len(content)), Typeflag: tar.TypeReg})
-		w.Write([]byte(content))
+		_ = w.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: int64(len(content)), Typeflag: tar.TypeReg})
+		_, _ = w.Write([]byte(content))
 	}
-	w.Close()
+	_ = w.Close()
 	if z != nil {
-		z.Close()
+		_ = z.Close()
 	}
 	return buf.Bytes()
 }
@@ -77,7 +77,7 @@ func (wb *web) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 			rw.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		rw.Write([]byte(`{"token":"t0k"}`))
+		_, _ = rw.Write([]byte(`{"token":"t0k"}`))
 	case strings.HasPrefix(p, "/v2/"):
 		if req.Header.Get("Authorization") != "Bearer t0k" {
 			rw.Header().Set("WWW-Authenticate", `Bearer realm="`+wb.srv.URL+`/token",service="reg",scope="repository:x:pull"`)
@@ -92,7 +92,7 @@ func (wb *web) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 				return
 			}
 			wb.pulls++
-			rw.Write(body)
+			_, _ = rw.Write(body)
 			return
 		}
 		if _, dg, ok := strings.Cut(rest, "/blobs/"); ok {
@@ -101,7 +101,7 @@ func (wb *web) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 				rw.WriteHeader(http.StatusNotFound)
 				return
 			}
-			rw.Write(body)
+			_, _ = rw.Write(body)
 			return
 		}
 		rw.WriteHeader(http.StatusNotFound)
@@ -111,7 +111,7 @@ func (wb *web) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 			rw.WriteHeader(http.StatusNotFound)
 			return
 		}
-		rw.Write(body)
+		_, _ = rw.Write(body)
 	}
 }
 
@@ -462,8 +462,8 @@ func mustRead(t *testing.T, p string) string {
 // the folder, as git holds it: a file for each release
 func (w *world) folder(files map[string]string) {
 	dir := filepath.Join(w.checkout, "nodes", "mutable", "n", "releases")
-	os.RemoveAll(dir)
-	os.MkdirAll(dir, 0o755)
+	_ = os.RemoveAll(dir)
+	_ = os.MkdirAll(dir, 0o755)
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			w.t.Fatal(err)
@@ -502,17 +502,17 @@ func TestAFolderThatIsNotPlainReleaseFilesIsRefusedWholeAndNothingChanges(t *tes
 	d := digest([]byte("x"))
 	two := "a 1 https://x/a.tar.gz " + d + "\na 2 https://x/a.tar.gz " + d + "\n"
 	for name, bad := range map[string]func(dir string){
-		"a file with no line":   func(dir string) { os.WriteFile(filepath.Join(dir, "empty"), []byte("# only a comment\n"), 0o644) },
-		"a file with two lines": func(dir string) { os.WriteFile(filepath.Join(dir, "a"), []byte(two), 0o644) },
+		"a file with no line":   func(dir string) { _ = os.WriteFile(filepath.Join(dir, "empty"), []byte("# only a comment\n"), 0o644) },
+		"a file with two lines": func(dir string) { _ = os.WriteFile(filepath.Join(dir, "a"), []byte(two), 0o644) },
 		"a name that is not the file's": func(dir string) {
-			os.WriteFile(filepath.Join(dir, "b"), []byte("c 1 https://x/c.tar.gz "+d+"\n"), 0o644)
+			_ = os.WriteFile(filepath.Join(dir, "b"), []byte("c 1 https://x/c.tar.gz "+d+"\n"), 0o644)
 		},
-		"a folder":                  func(dir string) { os.Mkdir(filepath.Join(dir, "sub"), 0o755) },
-		"a hidden file":             func(dir string) { os.WriteFile(filepath.Join(dir, ".gitkeep"), nil, 0o644) },
-		"a file that is not a name": func(dir string) { os.WriteFile(filepath.Join(dir, "README.md"), []byte("x\n"), 0o644) },
-		"a link":                    func(dir string) { os.Symlink("crate", filepath.Join(dir, "link")) },
+		"a folder":                  func(dir string) { _ = os.Mkdir(filepath.Join(dir, "sub"), 0o755) },
+		"a hidden file":             func(dir string) { _ = os.WriteFile(filepath.Join(dir, ".gitkeep"), nil, 0o644) },
+		"a file that is not a name": func(dir string) { _ = os.WriteFile(filepath.Join(dir, "README.md"), []byte("x\n"), 0o644) },
+		"a link":                    func(dir string) { _ = os.Symlink("crate", filepath.Join(dir, "link")) },
 		"two releases linking a program": func(dir string) {
-			os.WriteFile(filepath.Join(dir, "z"), []byte("z 1 https://x/z.tar.gz "+d+" bin=bin/crate\n"), 0o644)
+			_ = os.WriteFile(filepath.Join(dir, "z"), []byte("z 1 https://x/z.tar.gz "+d+" bin=bin/crate\n"), 0o644)
 		},
 	} {
 		w.folder(good)
@@ -533,7 +533,7 @@ func TestANodeWithNoReleasesFolderIsAnErrorAndRemovesNothing(t *testing.T) {
 	if res := w.tick(); !res.OK() {
 		t.Fatalf("setup: %s", w.log.String())
 	}
-	os.RemoveAll(filepath.Join(w.checkout, "nodes", "mutable", "n", "releases"))
+	_ = os.RemoveAll(filepath.Join(w.checkout, "nodes", "mutable", "n", "releases"))
 	calls := len(w.node.Calls())
 	res := w.tick()
 	if res.OK() || len(w.node.Calls()) != calls {
@@ -554,8 +554,8 @@ func TestAReleasesThatIsOneFileIsAnErrorAndRemovesNothing(t *testing.T) {
 		t.Fatalf("setup: %s", w.log.String())
 	}
 	p := filepath.Join(w.checkout, "nodes", "mutable", "n", "releases")
-	os.RemoveAll(p)
-	os.WriteFile(p, []byte("# crate\n"+w.crate("v3.4.0")), 0o644)
+	_ = os.RemoveAll(p)
+	_ = os.WriteFile(p, []byte("# crate\n"+w.crate("v3.4.0")), 0o644)
 	calls := len(w.node.Calls())
 	res := w.tick()
 	if res.OK() || len(w.node.Calls()) != calls {

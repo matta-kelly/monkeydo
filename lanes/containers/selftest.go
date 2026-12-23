@@ -397,22 +397,22 @@ func SelfTest(ctx context.Context, c SelfTestConfig) ([]Case, error) {
 // deploy puts an app in git and its release on the node: its drop-in, and a release of its .kube that plays app.yaml.
 func (t *selfTest) deploy(app, dropIn string) {
 	put := func(path, data string) {
-		os.MkdirAll(filepath.Dir(path), 0o755)
-		os.WriteFile(path, []byte(data), 0o644)
+		_ = os.MkdirAll(filepath.Dir(path), 0o755)
+		_ = os.WriteFile(path, []byte(data), 0o644)
 	}
 	if dropIn == "" {
 		dropIn = "[Service]\nEnvironment=MDST=1\n"
 	}
 	put(filepath.Join(t.checkout, "nodes", "mutable", "n", "users", t.acct.Name, "apps", app, app+".kube.d", "node.conf"), dropIn)
 	cur := filepath.Join(t.releases, app, "v1")
-	os.MkdirAll(cur, 0o755)
-	os.Remove(filepath.Join(t.releases, app, "current"))
-	os.Symlink("v1", filepath.Join(t.releases, app, "current"))
+	_ = os.MkdirAll(cur, 0o755)
+	_ = os.Remove(filepath.Join(t.releases, app, "current"))
+	_ = os.Symlink("v1", filepath.Join(t.releases, app, "current"))
 	put(filepath.Join(cur, app+".kube"), "[Kube]\nYaml="+app+".yaml\n")
 }
 
 func (t *selfTest) release(app, yaml string) {
-	os.WriteFile(filepath.Join(t.releases, app, "v1", app+".yaml"), []byte(yaml), 0o644)
+	_ = os.WriteFile(filepath.Join(t.releases, app, "v1", app+".yaml"), []byte(yaml), 0o644)
 }
 
 // tick is one run of the account's lane over the checkout, as a tick does it: what the lane says of the app is in said.
@@ -442,14 +442,14 @@ func (t *selfTest) active(unit string) bool {
 // for an account that leaves git, then removes its pod. It is run again at the end, and is no harm when nothing is there.
 func (t *selfTest) remove(app string) {
 	// the name of the app is the pod's: a pod that outlives its unit is removed with it
-	os.RemoveAll(filepath.Join(t.checkout, "nodes"))
+	_ = os.RemoveAll(filepath.Join(t.checkout, "nodes"))
 	if t.rec == nil {
 		t.rec, _ = engine.LoadRecord(filepath.Join(filepath.Dir(t.checkout), "record.json"))
 	}
 	// the lane over an account whose folder is not in git removes what it wrote
 	l := Lane{Node: t.n, Window: units.Window{For: selfTestWindow, Step: time.Second}, Account: t.acct.Name}
 	engine.Run(t.ctx, engine.Source{Checkout: t.checkout, Node: "mutable/n"}, []engine.Lane{l}, t.rec, io.Discard)
-	t.acct.As(t.ctx, t.n, node.Cmd{Name: "podman", Args: []string{"pod", "rm", "-f", app}})
+	_, _ = t.acct.As(t.ctx, t.n, node.Cmd{Name: "podman", Args: []string{"pod", "rm", "-f", app}})
 }
 
 // podman runs podman as the account.
@@ -482,7 +482,7 @@ func (t *selfTest) stillRuns(app, container string, failing int) error {
 		return fmt.Errorf("the container is not there: %v %s", err, out)
 	}
 	streak := 0
-	fmt.Sscan(f[2], &streak)
+	_, _ = fmt.Sscan(f[2], &streak)
 	switch {
 	case f[1] != "running":
 		return fmt.Errorf("the app is %s", f[1])

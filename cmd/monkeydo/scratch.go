@@ -25,7 +25,7 @@ func scratch(ctx context.Context, src engine.Source, blobs string) (node.Real, f
 	if err != nil {
 		return node.Real{}, func() {}, err
 	}
-	done := func() { os.RemoveAll(dir) }
+	done := func() { os.RemoveAll(dir) } //nolint:errcheck // a temporary folder, removed as well as it can be
 	n := node.Real{Root: dir}
 	fail := func(err error) (node.Real, func(), error) { done(); return node.Real{}, func() {}, err }
 

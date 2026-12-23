@@ -1,0 +1,29 @@
+# golangci-lint's rules, which `just lint` runs: its default linters (errcheck, govet, ineffassign, staticcheck,
+# unused), all of them on, for the tests too. It leaves out vendor/ by itself.
+#
+# errcheck wants each error read. One that is dropped on purpose says so in the code: `_ = f()`. The exclusions below are
+# the calls whose error nobody can act on. A single place gets `//nolint:errcheck // <why>`.
+version: "2"
+
+linters:
+  default: standard
+  settings:
+    errcheck:
+      exclude-functions:
+        # the self-test breaks a container on purpose, and its case then waits for what the lane does about it
+        - (*github.com/matta-kelly/monkeydo/lanes/containers.selfTest).podman
+  exclusions:
+    rules:
+      # a line for the person or the journal: when its writer fails, there is no other place to say so. A write to
+      # anything else is still checked.
+      - linters: [errcheck]
+        source: 'fmt\.Fprint(f|ln)?\((stdout|stderr|log|l\.Warn|t\.log),'
+      # a deferred clean-up: the result is decided when it runs. A file that was written is closed in the open, where its
+      # error is read, never in a defer.
+      - linters: [errcheck]
+        source: 'defer ([\w.]+\.Close|os\.RemoveAll|os\.Remove|node\.Remove)\('
+
+# Every finding, not the first few of each kind.
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

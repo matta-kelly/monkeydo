@@ -115,8 +115,8 @@ func newWorld(t *testing.T) *world {
 	n := &node.Fake{Root: t.TempDir()}
 	s := &sd{n: n, started: map[string]bool{}, never: map[string]bool{}}
 	n.Do = s.do
-	os.MkdirAll(filepath.Dir(n.Path(gen)), 0o755)
-	os.WriteFile(n.Path(gen), []byte("#!/bin/true\n"), 0o755)
+	_ = os.MkdirAll(filepath.Dir(n.Path(gen)), 0o755)
+	_ = os.WriteFile(n.Path(gen), []byte("#!/bin/true\n"), 0o755)
 	rec, err := engine.LoadRecord(filepath.Join(t.TempDir(), "record.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -134,17 +134,14 @@ func (w *world) git(rel, content string) {
 		}
 		return
 	}
-	os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		w.t.Fatal(err)
 	}
 }
-func (w *world) ungit(rel string) {
-	os.RemoveAll(filepath.Join(w.checkout, "nodes", "mutable", "n", rel))
-}
 
 func (w *world) box(name, content string) {
-	node.Write(w.sd.n, "/etc/containers/systemd/"+name, node.File{Data: []byte(content), Mode: 0o644})
+	_ = node.Write(w.sd.n, "/etc/containers/systemd/"+name, node.File{Data: []byte(content), Mode: 0o644})
 }
 func (w *world) onBox(name string) (string, bool) {
 	data, err := os.ReadFile(w.sd.n.Path("/etc/containers/systemd/" + name))

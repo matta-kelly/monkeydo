@@ -224,8 +224,8 @@ func rank(file string) int {
 	return 1
 }
 
-// NothingToInstall is a scope the lane would empty: it refuses it, since applying it would remove every unit.
-var NothingToInstall = errors.New("renders no unit file: applying it would remove every unit")
+// ErrNothingToInstall is a scope the lane would empty: it refuses it, since applying it would remove every unit.
+var ErrNothingToInstall = errors.New("renders no unit file: applying it would remove every unit")
 
 // Units is how many units a render makes: a drop-in is part of its unit's file, never a unit of its own.
 func Units(want map[string][]byte) int {
@@ -270,7 +270,7 @@ func (l Lane) install(ctx context.Context, src engine.Source) (map[string][]byte
 		return nil, sc, nil, err
 	}
 	if len(want) == 0 {
-		return nil, sc, nil, fmt.Errorf("%s: %w", l.Name(), NothingToInstall)
+		return nil, sc, nil, fmt.Errorf("%s: %w", l.Name(), ErrNothingToInstall)
 	}
 	return want, sc, owners, nil
 }
@@ -448,7 +448,7 @@ func (l Lane) removals(sc scope, have []string, want map[string][]byte) []engine
 }
 
 // retire is the plan for an account whose folder left git: git wants nothing in its folder, so each file there is
-// stopped and removed as any file git lacks is. The NothingToInstall guard is for a folder git still has; a folder that
+// stopped and removed as any file git lacks is. The ErrNothingToInstall guard is for a folder git still has; a folder that
 // is gone is the declaration that the account runs no Quadlet. An account not on the node keeps what it owned.
 func (l Lane) retire(ctx context.Context, owned []string) ([]engine.Change, []string, error) {
 	sc, err := l.scope(ctx)
@@ -615,7 +615,7 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 			return nil
 		}
 		if !dropIn(c.file) && !data(c.file) {
-			c.sc.ctl()(ctx, "stop", u)
+			_, _ = c.sc.ctl()(ctx, "stop", u)
 		}
 		// a drop-in's write makes its folder again: a removal takes the folder last, so the undo finds it gone
 		if err := c.sc.remove(ctx, c.file); err != nil {
@@ -633,7 +633,7 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 	}
 	if !c.keep {
 		// a unit whose file goes keeps running after a reload, so it is stopped first
-		c.sc.ctl()(ctx, "disable", "--now", u)
+		_, _ = c.sc.ctl()(ctx, "disable", "--now", u)
 		if err := c.sc.remove(ctx, c.file); err != nil {
 			return undo, err
 		}
@@ -641,7 +641,7 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 			return undo, err
 		}
 		// a unit that did not stop cleanly is kept as failed with no file; that record is of a unit git no longer has
-		c.sc.ctl()(ctx, "reset-failed", u)
+		_, _ = c.sc.ctl()(ctx, "reset-failed", u)
 		return undo, nil
 	}
 	if err := c.sc.write(ctx, c.file, c.data); err != nil {

@@ -81,7 +81,7 @@ func TestAUnitThatRestartedItselfWhileItSettledIsUnhealthy(t *testing.T) {
 
 func TestAnAccountsSystemctlGoesToItsOwnManager(t *testing.T) {
 	n := &node.Fake{}
-	Account(n, "assembly")(context.Background(), "restart", "factory.service")
+	_, _ = Account(n, "assembly")(context.Background(), "restart", "factory.service")
 	if got := n.Calls(); len(got) != 1 || got[0] != "systemctl --user -M assembly@ restart factory.service" {
 		t.Fatalf("calls = %v", got)
 	}

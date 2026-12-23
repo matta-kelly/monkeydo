@@ -36,20 +36,20 @@ func newStore(t *testing.T) *store {
 func (s *store) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	deny := func() { w.WriteHeader(403); w.Write([]byte(`{"errors":["permission denied"]}`)) }
+	deny := func() { w.WriteHeader(403); _, _ = w.Write([]byte(`{"errors":["permission denied"]}`)) }
 	switch {
 	case r.URL.Path == "/v1/auth/approle/login":
 		var c map[string]string
-		json.NewDecoder(r.Body).Decode(&c)
+		_ = json.NewDecoder(r.Body).Decode(&c)
 		if c["role_id"] != "role" || c["secret_id"] != "s3cret-id" {
 			w.WriteHeader(400)
-			w.Write([]byte(`{"errors":["invalid role or secret ID"]}`))
+			_, _ = w.Write([]byte(`{"errors":["invalid role or secret ID"]}`))
 			return
 		}
 		s.logins++
 		tok := "tok-" + string(rune('a'+s.logins))
 		s.live[tok] = true
-		json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": tok}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": tok}})
 	case !s.live[r.Header.Get("X-Vault-Token")]:
 		deny()
 	case r.URL.Path == "/v1/auth/token/revoke-self":
@@ -64,10 +64,10 @@ func (s *store) serve(w http.ResponseWriter, r *http.Request) {
 		f, ok := s.kv[p]
 		if !ok {
 			w.WriteHeader(404)
-			w.Write([]byte(`{"errors":[]}`))
+			_, _ = w.Write([]byte(`{"errors":[]}`))
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"data": f}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"data": f}})
 	default:
 		w.WriteHeader(404)
 	}
@@ -232,14 +232,14 @@ func TestTheListIsRefusedWhenItIsWrong(t *testing.T) {
 func TestTheListNeedsAnHTTPSAddressAndASealedLogin(t *testing.T) {
 	w := newWorld(t)
 	dir := filepath.Join(w.checkout, "nodes", "mutable", "n", "secrets")
-	os.MkdirAll(filepath.Join(dir, "sealed"), 0o755)
+	_ = os.MkdirAll(filepath.Join(dir, "sealed"), 0o755)
 	src := engine.Source{Checkout: w.checkout, Node: "mutable/n"}
 	for _, c := range []struct{ body, want string }{
 		{"address http://bao\nlogin l\n", "not https"},
 		{"address https://bao\nlogin l\n", "not sealed"},
 		{"x a/b v\n", "needs an address line and a login line"},
 	} {
-		os.WriteFile(filepath.Join(dir, "openbao"), []byte(c.body), 0o644)
+		_ = os.WriteFile(filepath.Join(dir, "openbao"), []byte(c.body), 0o644)
 		if _, err := CheckBao(src); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("%q: %v", c.body, err)
 		}
@@ -249,9 +249,9 @@ func TestTheListNeedsAnHTTPSAddressAndASealedLogin(t *testing.T) {
 // kube puts a .kube on the node whose YAML reads secret by secretKeyRef, as a pod's env does.
 func (w *world) kube(unit, secret string) {
 	dir := w.node.Path("/etc/containers/systemd")
-	os.MkdirAll(dir, 0o755)
-	os.WriteFile(filepath.Join(dir, unit+".kube"), []byte("[Kube]\nYaml="+unit+".yaml\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, unit+".yaml"), []byte("kind: Pod\nspec:\n  containers:\n  - env:\n    - name: K\n      valueFrom:\n        secretKeyRef: {name: "+secret+", key: K}\n"), 0o644)
+	_ = os.MkdirAll(dir, 0o755)
+	_ = os.WriteFile(filepath.Join(dir, unit+".kube"), []byte("[Kube]\nYaml="+unit+".yaml\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, unit+".yaml"), []byte("kind: Pod\nspec:\n  containers:\n  - env:\n    - name: K\n      valueFrom:\n        secretKeyRef: {name: "+secret+", key: K}\n"), 0o644)
 	w.box.claims[unit+".service"] = secret
 }
 

@@ -75,7 +75,7 @@ func TestRunWritesTheNodesFilesAndASecondRunDoesNothing(t *testing.T) {
 func quadletIn(t *testing.T, checkout string) {
 	t.Helper()
 	p := filepath.Join(checkout, "nodes", "mutable", "n", "web.container")
-	os.WriteFile(p, []byte("[Container]\nImage=x\n"), 0o644)
+	_ = os.WriteFile(p, []byte("[Container]\nImage=x\n"), 0o644)
 }
 
 func TestCheckRefusesANodeThatRendersNoUnit(t *testing.T) {
@@ -154,8 +154,8 @@ func TestCheckRefusesABadPackageAccountOrUnitList(t *testing.T) {
 func TestCheckRendersEachAccountsQuadlets(t *testing.T) {
 	checkout, _, _ := setup(t, "dazoo/x.conf")
 	p := filepath.Join(checkout, "nodes", "mutable", "n", "users", "assembly", "a.container")
-	os.MkdirAll(filepath.Dir(p), 0o755)
-	os.WriteFile(p, []byte("[Container]\nEnvironment=K=${NOPE}\n"), 0o644)
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.WriteFile(p, []byte("[Container]\nEnvironment=K=${NOPE}\n"), 0o644)
 	code, out := call("check", "--checkout", checkout, "--node", "mutable/n")
 	if code != 1 || !strings.Contains(out, "containers@assembly:") {
 		t.Fatalf("exit %d: %s", code, out)
@@ -166,14 +166,14 @@ func TestCheckProvesEachRenderWithTheGeneratorItIsGiven(t *testing.T) {
 	checkout, _, _ := setup(t, "dazoo/x.conf")
 	for _, rel := range []string{"web.container", "users/assembly/a.container"} {
 		p := filepath.Join(checkout, "nodes", "mutable", "n", rel)
-		os.MkdirAll(filepath.Dir(p), 0o755)
-		os.WriteFile(p, []byte("[Container]\nImage=x\n"), 0o644)
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		_ = os.WriteFile(p, []byte("[Container]\nImage=x\n"), 0o644)
 	}
 	bin := t.TempDir()
 	// a generator that writes down its arguments, and refuses a user render
 	gen := filepath.Join(bin, "quadlet")
 	log := filepath.Join(bin, "calls")
-	os.WriteFile(gen, []byte("#!/bin/sh\necho \"$*\" >> "+log+"\n[ \"$1\" = -user ] && { echo 'a.container: unsupported key'; exit 1; }\nexit 0\n"), 0o755)
+	_ = os.WriteFile(gen, []byte("#!/bin/sh\necho \"$*\" >> "+log+"\n[ \"$1\" = -user ] && { echo 'a.container: unsupported key'; exit 1; }\nexit 0\n"), 0o755)
 
 	code, out := call("check", "--checkout", checkout, "--node", "mutable/n", "--quadlet", gen)
 
@@ -205,8 +205,8 @@ func newCheckable(t *testing.T) *checkable {
 		t.Fatal(err)
 	}
 	c := &checkable{t: t, checkout: checkout, layout: t.TempDir()}
-	os.MkdirAll(filepath.Join(c.layout, "blobs", "sha256"), 0o755)
-	os.WriteFile(filepath.Join(c.layout, "oci-layout"), []byte(`{"imageLayoutVersion":"1.0.0"}`), 0o644)
+	_ = os.MkdirAll(filepath.Join(c.layout, "blobs", "sha256"), 0o755)
+	_ = os.WriteFile(filepath.Join(c.layout, "oci-layout"), []byte(`{"imageLayoutVersion":"1.0.0"}`), 0o644)
 	c.git("admin.container", "[Container]\nImage=admin\n")
 	c.args = []string{"--checkout", checkout, "--node", "mutable/n", "--quadlet", gen, "--releases", c.layout}
 	return c
@@ -235,7 +235,7 @@ const shopPin = "shop sha-1 https://example.test/shop.tgz sha256:0123456789abcde
 // blob puts data in the fetched releases, named by its digest.
 func (c *checkable) blob(data []byte) string {
 	sum := fmt.Sprintf("sha256:%x", sha256.Sum256(data))
-	os.WriteFile(filepath.Join(c.layout, "blobs", "sha256", strings.TrimPrefix(sum, "sha256:")), data, 0o644)
+	_ = os.WriteFile(filepath.Join(c.layout, "blobs", "sha256", strings.TrimPrefix(sum, "sha256:")), data, 0o644)
 	return sum
 }
 
@@ -246,10 +246,10 @@ func (c *checkable) release(app, file, content string) {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	tw.WriteHeader(&tar.Header{Name: file, Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg})
-	tw.Write([]byte(content))
-	tw.Close()
-	gz.Close()
+	_ = tw.WriteHeader(&tar.Header{Name: file, Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg})
+	_, _ = tw.Write([]byte(content))
+	_ = tw.Close()
+	_ = gz.Close()
 	c.git("releases", fmt.Sprintf("%s sha-1 https://example.test/%s.tar.gz %s\n", app, app, c.blob(buf.Bytes())))
 }
 
@@ -348,7 +348,7 @@ func TestCheckStillRefusesASystemWithNothingInGit(t *testing.T) {
 	// the system's folder is the node's whatever git says, so the lane applies it and refuses to empty it
 	c := newCheckable(t)
 	c.onNode("assembly")
-	os.Remove(filepath.Join(c.checkout, "nodes", "mutable", "n", "admin.container"))
+	_ = os.Remove(filepath.Join(c.checkout, "nodes", "mutable", "n", "admin.container"))
 	c.git("users/assembly/a.container", "[Container]\nImage=a\n")
 
 	code, out := c.check()
@@ -476,7 +476,7 @@ func TestCheckRendersAnArtifactFromItsManifestAndLayersEachProvedByItsDigest(t *
 	for _, e := range entries {
 		p := filepath.Join(c.layout, "blobs", "sha256", e.Name())
 		if data, _ := os.ReadFile(p); !bytes.Contains(data, []byte("schemaVersion")) {
-			os.WriteFile(p, []byte("[Container]\nImage=other\n"), 0o644)
+			_ = os.WriteFile(p, []byte("[Container]\nImage=other\n"), 0o644)
 		}
 	}
 	code, out := c.check()
@@ -497,7 +497,7 @@ func TestCheckOfANodeWithAppsNeedsTheFetchedReleases(t *testing.T) {
 	}
 
 	// a node with no app needs none
-	os.RemoveAll(filepath.Join(c.checkout, "nodes", "mutable", "n", "apps"))
+	_ = os.RemoveAll(filepath.Join(c.checkout, "nodes", "mutable", "n", "apps"))
 	if code, out := c.check(); code != 0 {
 		t.Fatalf("a node with no app: exit %d:\n%s", code, out)
 	}

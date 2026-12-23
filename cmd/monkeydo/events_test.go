@@ -30,7 +30,7 @@ func newJournal(t *testing.T, root string) *journal {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { conn.Close() })
+	t.Cleanup(func() { _ = conn.Close() })
 	j := &journal{conn: conn, entries: make(chan map[string]string, 64)}
 	go func() {
 		buf := make([]byte, 1<<16)
@@ -62,7 +62,7 @@ func (j *journal) lines(t *testing.T, want int) []map[string]any {
 			}
 			contract.Check(t, []byte(e["MESSAGE"]))
 			var m map[string]any
-			json.Unmarshal([]byte(e["MESSAGE"]), &m)
+			_ = json.Unmarshal([]byte(e["MESSAGE"]), &m)
 			if (m["verdict"] == "pass") != (e["PRIORITY"] == "6") {
 				t.Fatalf("priority %s for verdict %v", e["PRIORITY"], m["verdict"])
 			}
@@ -128,7 +128,7 @@ func TestEachTickWritesItsTotalLineToTheJournalAndOnlyThat(t *testing.T) {
 
 func TestAFailedTickKeepsItsOutputOnlyAndTheLineNamesTheFile(t *testing.T) {
 	checkout, root, state := setup(t, "dazoo/x.conf")
-	os.WriteFile(filepath.Join(checkout, "nodes/mutable/n/packages"), []byte("not a package line !!\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(checkout, "nodes/mutable/n/packages"), []byte("not a package line !!\n"), 0o644)
 	gitCheckout(t, checkout)
 	j := newJournal(t, root)
 
@@ -153,7 +153,7 @@ func TestAFailedTickKeepsItsOutputOnlyAndTheLineNamesTheFile(t *testing.T) {
 
 	// an output past the retention goes with the next failed tick's
 	old := time.Now().Add(-logRetention - time.Hour)
-	os.Chtimes(path, old, old)
+	_ = os.Chtimes(path, old, old)
 	call("run", "--checkout", checkout, "--node", "mutable/n", "--root", root, "--state", state, "--lanes", "files,packages")
 	j.lines(t, 1)
 	if _, err := os.Stat(path); !os.IsNotExist(err) {

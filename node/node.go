@@ -147,11 +147,11 @@ func Write(n Node, p string, f File) error {
 	name := tmp.Name()
 	defer os.Remove(name)
 	if _, err := tmp.Write(f.Data); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Sync(); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {

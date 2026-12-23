@@ -562,11 +562,18 @@ A commit to git changes what runs. A verb never does.
 
 | Command | Does |
 | --- | --- |
-| `just check` | `scripts/check.sh`: gofmt, go vet, go test. crate's merge queue runs the same file |
+| `just check` | `scripts/check.sh` in the workspace: the four steps below. crate's merge queue runs the same file |
+| `just run just format` | gofmt, and shfmt for the shell scripts |
+| `just run just lint` | golangci-lint (`.golangci.yml`), and shellcheck for the shell scripts |
+| `just run just types` | The compiler and go vet |
+| `just run just test` | go test, without the real-pod tests |
+| `just up`, `just down` | Make this checkout's crate workspace, or remove it |
 | `just build [version]` | The binary, at `dist/monkeydo/bin/monkeydo` |
 | `just check-podman` | The real-pod tests: the self-test's cases (`MONKEYDO_REAL_PODMAN=1`) |
 
-- run the tests under crate (`crate run scripts/check.sh`), so the change_event contract is there to check against
+- a step only reads. The comment above it in the `justfile` gives its fix command
+- the steps run in the crate workspace (`just run <command>`), which holds the tools, at the versions
+  `.crate/Containerfile` pins, and the change_event contract the tests check against
 - `just check-podman` needs rootless Podman and the user's systemd. It writes the user's `~/.config/containers/systemd`,
   and refuses to run where another Quadlet is
 - the YAML of a `.kube` is read with `go.yaml.in/yaml/v3`, vendored in `vendor/`. With `GOTOOLCHAIN=local` in the
@@ -593,7 +600,7 @@ A commit to git changes what runs. A verb never does.
 | `live/` | What runs now: `status`, `ps`, `logs`, `restart`, `rm` |
 | `expect/` | The units that should run, as metrics |
 | `internal/` | For tests only: the change_event contract check, a JSON Schema checker, and a helper that writes a releases folder |
-| `scripts/check.sh` | The check set |
+| `scripts/check.sh` | The check set: runs every step, and names the ones that failed |
 
 ## Status
 

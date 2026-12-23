@@ -89,8 +89,8 @@ func (w *world) pods(names ...string) *pods {
 // accountQuadlet puts a container in account's Quadlets that claims secret.
 func (w *world) accountQuadlet(p *pods, account, unit, secret string) {
 	path := w.node.Path("/home/" + account + "/.config/containers/systemd/" + unit + ".container")
-	os.MkdirAll(filepath.Dir(path), 0o755)
-	os.WriteFile(path, []byte("[Container]\nImage=x\nSecret="+secret+",type=env,target=TOKEN\n"), 0o644)
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	_ = os.WriteFile(path, []byte("[Container]\nImage=x\nSecret="+secret+",type=env,target=TOKEN\n"), 0o644)
 	p.claims[account+" "+unit+".service"] = secret
 }
 

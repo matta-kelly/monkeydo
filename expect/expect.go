@@ -122,7 +122,7 @@ func Collect(ctx context.Context, n node.Node, src engine.Source, recorded []str
 }
 
 func isNothing(err error) bool {
-	return strings.Contains(err.Error(), containers.NothingToInstall.Error())
+	return strings.Contains(err.Error(), containers.ErrNothingToInstall.Error())
 }
 
 // quiet is whether a unit is normally inactive: a oneshot that does not stay active, or a service that a timer, a path

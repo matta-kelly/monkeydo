@@ -24,7 +24,7 @@ func acting(t *testing.T) *world {
 	rec, _ := engine.LoadRecord(w.n.Path(State + "/record.json"))
 	rec.Set("containers", []string{"/etc/containers/systemd/web.container", "/etc/containers/systemd/sweep.container"})
 	rec.Set("containers@loke", []string{"/home/loke/.config/containers/systemd/app.container"})
-	rec.Save()
+	_ = rec.Save()
 	inner := w.n.Do
 	w.n.Do = func(line string, stdin []byte) (string, error, bool) {
 		f := strings.Fields(line)

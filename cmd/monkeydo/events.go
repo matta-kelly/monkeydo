@@ -88,7 +88,7 @@ func keepLog(path string, output []byte, now time.Time) error {
 	old, _ := filepath.Glob(filepath.Join(dir, "*.log"))
 	for _, f := range old {
 		if info, err := os.Stat(f); err == nil && now.Sub(info.ModTime()) > logRetention {
-			os.Remove(f)
+			_ = os.Remove(f)
 		}
 	}
 	return nil

@@ -4,9 +4,62 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# The check set: scripts/check.sh, which crate's merge queue runs too
-check:
-    scripts/check.sh
+# Run the check in the workspace: scripts/check.sh, which crate's merge queue runs too
+check: up
+    crate run scripts/check.sh
+
+# Run a command in the workspace, from the repo folder: `just run just lint`
+run +command: up
+    @crate run {{command}}
+
+# Make this checkout's workspace, or start what stopped. A second up changes nothing.
+up:
+    @crate up
+
+# Remove this checkout's workspace
+down:
+    @crate down
+
+# The four steps, by the names every repo has. Each runs in the dev image, where the tools are: from the repo folder on
+# the host, `just run just lint`. A step only reads: it reports, and changes no file that git tracks.
+
+# Is it written our way? gofmt for Go, shfmt for shell. Both run, so one run shows every finding.
+# The fix: `just run gofmt -w .` and `just run shfmt -i 2 -ci -w scripts`
+format:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    failed=0
+    # gofmt can say what differs and still exit 0, so what it prints is the verdict
+    diff=$(gofmt -d .) || failed=1
+    if [ -n "$diff" ]; then
+      echo "$diff"
+      failed=1
+    fi
+    shfmt -i 2 -ci -d scripts || failed=1
+    exit "$failed"
+
+# Does it follow our rules? golangci-lint (.golangci.yml) for Go, shellcheck for shell. Both run.
+# The fix, for what golangci-lint can fix: `just run golangci-lint run --fix`. The rest is by hand.
+lint:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    failed=0
+    golangci-lint run ./... || failed=1
+    shellcheck scripts/*.sh || failed=1
+    exit "$failed"
+
+# Do the parts fit? The compiler, then go vet, which reads the tests too. It keeps no binary. The fix is by hand.
+types:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    failed=0
+    go build ./... || failed=1
+    go vet ./... || failed=1
+    exit "$failed"
+
+# Does it behave? Every test but the real-pod ones (`just check-podman`). The fix is by hand.
+test:
+    go test ./...
 
 # The real-pod tests: they need rootless Podman and the user's own systemd, which the check's container lacks, so run them on
 # a machine that has both. They fail when either is missing, and they take about 8 minutes.

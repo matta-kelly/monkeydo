@@ -58,7 +58,7 @@ func (l Lane) download(ctx context.Context, rawURL, path, token string, accept .
 	}
 	h := sha256.New()
 	if _, err := io.Copy(io.MultiWriter(f, h), resp.Body); err != nil {
-		f.Close()
+		f.Close() //nolint:errcheck // the copy failed, and its error is the one to return
 		return "", err
 	}
 	if err := f.Close(); err != nil {
@@ -84,7 +84,7 @@ func (l Lane) get(ctx context.Context, digest, rawURL, path, token string, accep
 	}
 	h := sha256.New()
 	if _, err := io.Copy(io.MultiWriter(f, h), in); err != nil {
-		f.Close()
+		f.Close() //nolint:errcheck // the copy failed, and its error is the one to return
 		return "", err
 	}
 	if err := f.Close(); err != nil {
@@ -162,7 +162,7 @@ func (l Lane) fetchArtifact(ctx context.Context, r Release, got string) (Provena
 	if err != nil {
 		return Provenance{}, err
 	}
-	os.Remove(mpath)
+	_ = os.Remove(mpath)
 	var m manifest
 	if err := json.Unmarshal(data, &m); err != nil {
 		return Provenance{}, fmt.Errorf("%s: its manifest: %v", r.Source, err)

@@ -31,7 +31,7 @@ func Write(dir, content string) error {
 				return err
 			}
 			if _, err := f.WriteString(comments + line); err != nil {
-				f.Close()
+				_ = f.Close()
 				return err
 			}
 			if err := f.Close(); err != nil {

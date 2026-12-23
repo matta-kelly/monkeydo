@@ -111,7 +111,7 @@ func Read(src engine.Source) ([]Release, error) {
 			return nil, err
 		}
 		rels, err := parse(f, programs)
-		f.Close()
+		_ = f.Close()
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", e.Name(), err)
 		}
@@ -315,7 +315,7 @@ func (l Lane) Releases(src engine.Source, changed map[string]bool) []engine.Rele
 		}
 		var prov Provenance
 		if data, err := os.ReadFile(filepath.Join(home, build, provenanceFile)); err == nil {
-			json.Unmarshal(data, &prov) // a file that does not read is no provenance
+			_ = json.Unmarshal(data, &prov) // a file that does not read is no provenance
 		}
 		out = append(out, engine.ReleaseStatus{App: r.Name, Build: build, Digest: strings.TrimSpace(string(got)),
 			Revision: prov.Revision, Source: prov.Source, Changed: changed[r.Name]})
@@ -401,7 +401,7 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 	entries, _ := os.ReadDir(home)
 	for _, e := range entries {
 		if e.IsDir() && !keepers[e.Name()] && !strings.HasPrefix(e.Name(), ".") {
-			os.RemoveAll(filepath.Join(home, e.Name()))
+			_ = os.RemoveAll(filepath.Join(home, e.Name()))
 		}
 	}
 	return undo, c.l.link(c.r.Name, want)
@@ -494,7 +494,7 @@ func (c *change) Healthy(context.Context) error {
 // link points home/name at target, replacing it in one rename.
 func link(home, name, target string) error {
 	tmp := filepath.Join(home, "."+name+".new")
-	os.Remove(tmp)
+	_ = os.Remove(tmp)
 	if err := os.Symlink(target, tmp); err != nil {
 		return err
 	}
@@ -565,7 +565,7 @@ func untar(file, dir string) error {
 				return err
 			}
 			if _, err := io.Copy(out, tr); err != nil {
-				out.Close()
+				_ = out.Close()
 				return err
 			}
 			if err := out.Close(); err != nil {

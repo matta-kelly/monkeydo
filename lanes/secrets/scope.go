@@ -80,7 +80,7 @@ func (p pod) load(ctx context.Context, name string, value []byte) error {
 }
 
 func (p pod) remove(ctx context.Context, name string) {
-	p.run(ctx, node.Cmd{Name: "podman", Args: []string{"secret", "rm", name}})
+	_, _ = p.run(ctx, node.Cmd{Name: "podman", Args: []string{"secret", "rm", name}})
 }
 
 // consumers are the units of the Quadlets that claim name: a .container with a line Secret=<name>, or

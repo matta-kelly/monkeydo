@@ -52,9 +52,9 @@ func TestOneTickAppliesANewGroupAndATmpfilesFolderItOwns(t *testing.T) {
 	}
 	checkout := t.TempDir()
 	dir := filepath.Join(checkout, "nodes", "mutable", "n")
-	os.MkdirAll(filepath.Join(dir, "etc", "tmpfiles.d"), 0o755)
-	os.WriteFile(filepath.Join(dir, "accounts"), []byte("group crate-logs core\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "etc", "tmpfiles.d", "logs.conf"), []byte("d /var/log/crate 2750 core crate-logs -\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(dir, "etc", "tmpfiles.d"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "accounts"), []byte("group crate-logs core\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "etc", "tmpfiles.d", "logs.conf"), []byte("d /var/log/crate 2750 core crate-logs -\n"), 0o644)
 	rec, err := engine.LoadRecord(filepath.Join(t.TempDir(), "record.json"))
 	if err != nil {
 		t.Fatal(err)

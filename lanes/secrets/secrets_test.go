@@ -88,7 +88,7 @@ func newWorld(t *testing.T) *world {
 
 func (w *world) seal(name, content string) {
 	p := filepath.Join(w.checkout, "nodes", "mutable", "n", "secrets", "sealed", name+".sops")
-	os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		w.t.Fatal(err)
 	}
@@ -97,8 +97,8 @@ func (w *world) seal(name, content string) {
 // quadlet puts a container on the node that claims secret.
 func (w *world) quadlet(unit, secret string) {
 	p := w.node.Path("/etc/containers/systemd/" + unit + ".container")
-	os.MkdirAll(filepath.Dir(p), 0o755)
-	os.WriteFile(p, []byte("[Container]\nImage=x\nSecret="+secret+",type=env,target=TOKEN\n"), 0o644)
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.WriteFile(p, []byte("[Container]\nImage=x\nSecret="+secret+",type=env,target=TOKEN\n"), 0o644)
 	w.box.claims[unit+".service"] = secret
 }
 
@@ -204,7 +204,7 @@ func TestASecretThatLeftGitIsLeftInPlace(t *testing.T) {
 	w := newWorld(t)
 	w.seal("a", "sealed:x")
 	w.tick()
-	os.Remove(filepath.Join(w.checkout, "nodes", "mutable", "n", "secrets", "sealed", "a.sops"))
+	_ = os.Remove(filepath.Join(w.checkout, "nodes", "mutable", "n", "secrets", "sealed", "a.sops"))
 	if res := w.tick(); !res.OK() || w.box.secrets["a"] != "x" || w.delivered("a") != "sealed:x" {
 		t.Fatalf("ok %v, secrets %v", res.OK(), w.box.secrets)
 	}
@@ -216,8 +216,8 @@ func TestASecretThatLeftGitIsLeftInPlace(t *testing.T) {
 func TestAJobThatClaimsASecretIsNotRestarted(t *testing.T) {
 	w := newWorld(t)
 	p := w.node.Path("/etc/containers/systemd/renovate.container")
-	os.MkdirAll(filepath.Dir(p), 0o755)
-	os.WriteFile(p, []byte("[Container]\nImage=x\nSecret=renovate-github,type=env,target=RENOVATE_TOKEN\n[Service]\nType=oneshot\n"), 0o644)
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.WriteFile(p, []byte("[Container]\nImage=x\nSecret=renovate-github,type=env,target=RENOVATE_TOKEN\n[Service]\nType=oneshot\n"), 0o644)
 	w.seal("renovate-github", "sealed:t0ken")
 
 	res := w.tick()

@@ -151,7 +151,7 @@ func (b *acctBox) asAccount(cmd []string, stdin []byte) (string, error, bool) {
 		}
 		return "", os.Rename(target+".monkeydo", target), true
 	case "rm":
-		os.Remove(p(cmd[2]))
+		_ = os.Remove(p(cmd[2]))
 		return "", nil, true
 	case "rmdir":
 		// rmdir [--ignore-fail-on-non-empty] <dir>: it takes an empty folder and refuses one with anything in it, as on the
@@ -186,8 +186,8 @@ func newAcctWorld(t *testing.T) *acctWorld {
 	n := &node.Fake{Root: t.TempDir()}
 	b := &acctBox{n: n, exists: true}
 	n.Do = b.do
-	os.MkdirAll(filepath.Dir(n.Path(gen)), 0o755)
-	os.WriteFile(n.Path(gen), []byte("#!/bin/true\n"), 0o755)
+	_ = os.MkdirAll(filepath.Dir(n.Path(gen)), 0o755)
+	_ = os.WriteFile(n.Path(gen), []byte("#!/bin/true\n"), 0o755)
 	rec, _ := engine.LoadRecord(filepath.Join(t.TempDir(), "record.json"))
 	w := &acctWorld{t: t, checkout: t.TempDir(), box: b, rec: rec}
 	w.git("vars.env", "DOMAIN=example.test\n")
@@ -197,11 +197,11 @@ func newAcctWorld(t *testing.T) *acctWorld {
 func (w *acctWorld) git(rel, content string) {
 	p := filepath.Join(w.checkout, "nodes", "mutable", "n", rel)
 	if rel == "releases" {
-		releasetest.Write(p, content)
+		_ = releasetest.Write(p, content)
 		return
 	}
-	os.MkdirAll(filepath.Dir(p), 0o755)
-	os.WriteFile(p, []byte(content), 0o644)
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.WriteFile(p, []byte(content), 0o644)
 }
 
 func (w *acctWorld) tick() engine.Result {
@@ -329,7 +329,7 @@ func TestAnAccountWhoseFolderLeavesGitHasItsUnitsStoppedAndItsFilesRemovedButIts
 	if res := w.tick(); !res.OK() {
 		t.Fatalf("first tick; log:\n%s", w.log.String())
 	}
-	os.RemoveAll(filepath.Join(w.checkout, "nodes", "mutable", "n", "users", "assembly"))
+	_ = os.RemoveAll(filepath.Join(w.checkout, "nodes", "mutable", "n", "users", "assembly"))
 	w.box.stopped = nil
 
 	res := w.tick()

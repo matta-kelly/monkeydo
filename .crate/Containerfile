@@ -1,10 +1,35 @@
-# monkeydo's dev image: Go at go.mod's version, and just. monkeydo vendors its one module (vendor/), so the
-# image holds nothing of the checkout. crate runs each command as user 1000 with HOME=/home/node, so the image has that
-# user and its home, where Go keeps its caches. The standard library is built into that cache here, so a check, an
-# attempt and a person's workspace each start warm and build only the checkout. Built from the repo's root.
-FROM docker.io/library/golang:1.27-trixie
-RUN export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends just && rm -rf /var/lib/apt/lists/*
+# monkeydo's dev image: Go at go.mod's version, and the tools of the check: just, golangci-lint, shfmt and shellcheck.
+# monkeydo vendors its one module (vendor/), so the image holds nothing of the checkout. crate runs each command as user
+# 1000 with HOME=/home/node, so the image has that user and its home, where Go keeps its caches. The standard library is
+# built into that cache here, so a check, an attempt and a person's workspace each start warm and build only the
+# checkout. Built from the repo's root.
+FROM docker.io/library/golang:1.27-trixie AS base
+
+# just, which names the steps of the check (justfile), and what its format and lint run: release binaries, each checked
+# against its sha256. golangci-lint must be built with go.mod's Go version or a newer one: it refuses code for a Go newer
+# than its own, so the two move together.
+FROM base AS steps
+ARG JUST=1.56.0 \
+    JUST_SHA256=fa2a8ec1015d9df5330941ade12437488fc40d33f9c9f8cd4eb70a26de11b639 \
+    GOLANGCI_LINT=2.16.0 \
+    GOLANGCI_LINT_SHA256=9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758 \
+    SHFMT=3.15.0 \
+    SHFMT_SHA256=f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41 \
+    SHELLCHECK=0.12.0 \
+    SHELLCHECK_SHA256=11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e
+ADD --checksum=sha256:${JUST_SHA256} https://github.com/casey/just/releases/download/${JUST}/just-${JUST}-x86_64-unknown-linux-musl.tar.gz /tmp/just.tar.gz
+ADD --checksum=sha256:${GOLANGCI_LINT_SHA256} https://github.com/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT}/golangci-lint-${GOLANGCI_LINT}-linux-amd64.tar.gz /tmp/golangci-lint.tar.gz
+ADD --checksum=sha256:${SHFMT_SHA256} https://github.com/mvdan/sh/releases/download/v${SHFMT}/shfmt_v${SHFMT}_linux_amd64 /tmp/shfmt
+ADD --checksum=sha256:${SHELLCHECK_SHA256} https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK}/shellcheck-v${SHELLCHECK}.linux.x86_64.tar.gz /tmp/shellcheck.tar.gz
+RUN mkdir /tools \
+ && tar -xzf /tmp/just.tar.gz -C /tools just \
+ && tar -xzf /tmp/golangci-lint.tar.gz -C /tools --strip-components=1 "golangci-lint-${GOLANGCI_LINT}-linux-amd64/golangci-lint" \
+ && install -m 0755 /tmp/shfmt /tools/shfmt \
+ && tar -xzf /tmp/shellcheck.tar.gz -C /tools --strip-components=1 "shellcheck-v${SHELLCHECK}/shellcheck"
+
+FROM base
 RUN useradd --create-home --uid 1000 --home-dir /home/node node
+COPY --from=steps --chown=root:root /tools/ /usr/local/bin/
 USER node
 RUN go build std
 LABEL org.opencontainers.image.source=https://github.com/matta-kelly/monkeydo

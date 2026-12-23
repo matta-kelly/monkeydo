@@ -131,7 +131,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			// what the lane would install, apps included: its refusal is the scope's, and its units are the ones it
 			// writes
 			quads, err := lane.Install(context.Background(), src)
-			if errors.Is(err, containers.NothingToInstall) {
+			if errors.Is(err, containers.ErrNothingToInstall) {
 				err = fmt.Errorf("renders no unit file, which the lane refuses: applying it would remove every unit")
 			}
 			if err == nil && *quadlet != "" {

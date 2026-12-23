@@ -50,7 +50,7 @@ func (w *world) git(tree, rel, content string, mode os.FileMode) {
 }
 
 func (w *world) ungit(tree, rel string) {
-	os.Remove(filepath.Join(w.checkout, "nodes", tree, "etc", rel))
+	_ = os.Remove(filepath.Join(w.checkout, "nodes", tree, "etc", rel))
 }
 
 // box puts a file on the node.

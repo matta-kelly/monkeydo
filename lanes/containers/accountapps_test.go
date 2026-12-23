@@ -44,7 +44,7 @@ func accountAppWorld(t *testing.T) *acctWorld {
 
 // release puts an app's run files on the node, as the releases lane leaves them.
 func (w *acctWorld) release(app, file, content string) {
-	node.Write(w.box.n, filepath.Join(releaseDir, app, "current", file), node.File{Data: []byte(content), Mode: 0o644})
+	_ = node.Write(w.box.n, filepath.Join(releaseDir, app, "current", file), node.File{Data: []byte(content), Mode: 0o644})
 }
 
 // appTick runs one lane for an account, as the command does.
@@ -221,7 +221,7 @@ func TestAnAppWithTwoDropInsLeavesAnAccountWhole(t *testing.T) {
 	if res := w.appTick("assembly"); !res.OK() {
 		t.Fatalf("the first tick did not hold: %v", res.Failed)
 	}
-	os.RemoveAll(w.checkout + "/nodes/mutable/n/users/assembly/apps")
+	_ = os.RemoveAll(w.checkout + "/nodes/mutable/n/users/assembly/apps")
 
 	res := w.appTick("assembly")
 
@@ -238,7 +238,7 @@ func TestAnAppWithTwoDropInsLeavesAnAccountWhole(t *testing.T) {
 func TestAnAppThatLeavesAnAccountsGitIsStoppedAndRemovedFromIt(t *testing.T) {
 	w := accountAppWorld(t)
 	w.appTick("assembly")
-	os.RemoveAll(w.checkout + "/nodes/mutable/n/users/assembly/apps")
+	_ = os.RemoveAll(w.checkout + "/nodes/mutable/n/users/assembly/apps")
 
 	res := w.appTick("assembly")
 

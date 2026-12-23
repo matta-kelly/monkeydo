@@ -15,8 +15,8 @@ import (
 func TestATickSaysTheUnitsItKeepsInTheCollectorsFolderWhenThereIsOne(t *testing.T) {
 	checkout := t.TempDir()
 	p := filepath.Join(checkout, "nodes", "mutable", "n", "web.container")
-	os.MkdirAll(filepath.Dir(p), 0o755)
-	os.WriteFile(p, []byte("[Container]\nImage=x\n"), 0o644)
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.WriteFile(p, []byte("[Container]\nImage=x\n"), 0o644)
 	src := engine.Source{Checkout: checkout, Node: "mutable/n"}
 	n := &node.Fake{Root: t.TempDir(), Answers: map[string]string{
 		"systemctl show -p LoadState -p ActiveState -p Type -p RemainAfterExit -p TriggeredBy web.service": "LoadState=loaded\nActiveState=inactive\nType=notify",
@@ -31,7 +31,7 @@ func TestATickSaysTheUnitsItKeepsInTheCollectorsFolderWhenThereIsOne(t *testing.
 		t.Fatalf("a node with no collector folder: %v %q", err, stderr.String())
 	}
 
-	os.MkdirAll(filepath.Join(root, textfileDir), 0o755)
+	_ = os.MkdirAll(filepath.Join(root, textfileDir), 0o755)
 	writeExpected(context.Background(), n, src, rec, root, "", io.Discard)
 	data, err := os.ReadFile(filepath.Join(root, textfileDir, "monkeydo_units.prom"))
 	if err != nil || !strings.Contains(string(data), `monkeydo_unit_expected{scope="root",unit="web.service"} 1`) ||
@@ -40,7 +40,7 @@ func TestATickSaysTheUnitsItKeepsInTheCollectorsFolderWhenThereIsOne(t *testing.
 	}
 
 	// none: nowhere
-	os.Remove(filepath.Join(root, textfileDir, "monkeydo_units.prom"))
+	_ = os.Remove(filepath.Join(root, textfileDir, "monkeydo_units.prom"))
 	writeExpected(context.Background(), n, src, rec, root, "none", io.Discard)
 	if _, err := os.Stat(filepath.Join(root, textfileDir, "monkeydo_units.prom")); err == nil {
 		t.Fatal("none wrote a file")

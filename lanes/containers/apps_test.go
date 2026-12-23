@@ -20,10 +20,10 @@ const (
 // release puts an app's run files on the node, as the releases lane leaves them.
 func (w *world) release(app, file, content string) {
 	if _, err := os.Readlink(w.sd.n.Path(filepath.Join(releaseDir, app, "current"))); err != nil {
-		os.MkdirAll(w.sd.n.Path(filepath.Join(releaseDir, app, "sha-1")), 0o755)
-		os.Symlink("sha-1", w.sd.n.Path(filepath.Join(releaseDir, app, "current")))
+		_ = os.MkdirAll(w.sd.n.Path(filepath.Join(releaseDir, app, "sha-1")), 0o755)
+		_ = os.Symlink("sha-1", w.sd.n.Path(filepath.Join(releaseDir, app, "current")))
 	}
-	node.Write(w.sd.n, filepath.Join(releaseDir, app, "current", file), node.File{Data: []byte(content), Mode: 0o644})
+	_ = node.Write(w.sd.n, filepath.Join(releaseDir, app, "current", file), node.File{Data: []byte(content), Mode: 0o644})
 }
 
 // app is a node with one dazoo quadlet and the app shop: its release on the node, and its drop-in and pin in git.
@@ -65,7 +65,7 @@ func TestASystemAppIsRefusedBeforeAnythingChanges(t *testing.T) {
 		"a drop-in not UserNS=auto":    func(w *world) { w.git("apps/shop/shop.container.d/node.conf", "[Container]\nUserNS=host\n") },
 		"a drop-in for a missing file": func(w *world) { w.git("apps/shop/gone.container.d/node.conf", appDrop) },
 		"a name dazoo has too":         func(w *world) { w.git("shop.container", web) },
-		"its release not on the node":  func(w *world) { os.RemoveAll(w.sd.n.Path(releaseDir)) },
+		"its release not on the node":  func(w *world) { _ = os.RemoveAll(w.sd.n.Path(releaseDir)) },
 		"a stray file in its folder":   func(w *world) { w.git("apps/shop/notes.txt", "x\n") },
 	}
 	for name, setup := range cases {
@@ -129,7 +129,7 @@ func TestASecondTickWithAnAppChangesNothing(t *testing.T) {
 func TestAnAppThatLeavesGitIsStoppedAndRemovedWithItsDropIns(t *testing.T) {
 	w := appWorld(t)
 	w.tick()
-	os.RemoveAll(filepath.Join(w.checkout, "nodes", "mutable", "n", "apps"))
+	_ = os.RemoveAll(filepath.Join(w.checkout, "nodes", "mutable", "n", "apps"))
 
 	res := w.tick()
 

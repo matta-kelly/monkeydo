@@ -125,7 +125,7 @@ func TestOpenReadsTheNodeFromItsOwnSyncEnv(t *testing.T) {
 	if w.live.Src.Node != "mutable/n" || w.live.Src.Checkout != w.n.Path(Checkout) {
 		t.Fatalf("source %+v", w.live.Src)
 	}
-	os.Remove(w.n.Path(SyncEnv))
+	_ = os.Remove(w.n.Path(SyncEnv))
 	if _, err := Open(w.n); err == nil {
 		t.Fatal("a node with no sync.env opened")
 	}
