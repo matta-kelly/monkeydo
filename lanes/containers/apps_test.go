@@ -65,8 +65,12 @@ func TestASystemAppIsRefusedBeforeAnythingChanges(t *testing.T) {
 		"a drop-in not UserNS=auto":    func(w *world) { w.git("apps/shop/shop.container.d/node.conf", "[Container]\nUserNS=host\n") },
 		"a drop-in for a missing file": func(w *world) { w.git("apps/shop/gone.container.d/node.conf", appDrop) },
 		"a name dazoo has too":         func(w *world) { w.git("shop.container", web) },
-		"its release not on the node":  func(w *world) { _ = os.RemoveAll(w.sd.n.Path(releaseDir)) },
-		"a stray file in its folder":   func(w *world) { w.git("apps/shop/notes.txt", "x\n") },
+		"its release gone, and its files here": func(w *world) {
+			_ = os.RemoveAll(w.sd.n.Path(releaseDir))
+			w.box("shop.container.d/node.conf", appDrop)
+			w.box("shop.container", "")
+		},
+		"a stray file in its folder": func(w *world) { w.git("apps/shop/notes.txt", "x\n") },
 	}
 	for name, setup := range cases {
 		w := appWorld(t)
@@ -76,7 +80,7 @@ func TestASystemAppIsRefusedBeforeAnythingChanges(t *testing.T) {
 		if _, ok := w.onBox("keep.container"); res.OK() || !ok {
 			t.Fatalf("%s: ok %v, kept %v; log:\n%s", name, res.OK(), ok, w.log.String())
 		}
-		if _, ok := w.onBox("shop.container"); ok {
+		if run, _ := w.onBox("shop.container"); run != "" {
 			t.Fatalf("%s: the app was written", name)
 		}
 	}

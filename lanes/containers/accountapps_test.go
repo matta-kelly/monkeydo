@@ -44,6 +44,9 @@ func accountAppWorld(t *testing.T) *acctWorld {
 
 // release puts an app's run files on the node, as the releases lane leaves them.
 func (w *acctWorld) release(app, file, content string) {
+	if home := w.box.n.Path(filepath.Join(releaseDir, app)); os.MkdirAll(filepath.Join(home, "sha-1"), 0o755) == nil {
+		_ = os.Symlink("sha-1", filepath.Join(home, "current"))
+	}
 	_ = node.Write(w.box.n, filepath.Join(releaseDir, app, "current", file), node.File{Data: []byte(content), Mode: 0o644})
 }
 
@@ -283,5 +286,41 @@ func TestCheckTakesAnAccountsAppWithoutAUserNamespaceDropIn(t *testing.T) {
 
 	if n, err := CheckApps(engine.Source{Checkout: w.checkout, Node: "mutable/n"}); err != nil || n != 1 {
 		t.Fatalf("an account's app with no UserNS=auto drop-in: counted %d, refused %v; the rule is the system's alone", n, err != nil)
+	}
+}
+
+func TestAnAccountsAppIsAtItsNewVersionOnlyWhenItsUnitHeld(t *testing.T) {
+	w := accountAppWorld(t)
+	w.appTick("assembly")
+	// sha-2 is fetched, as the releases lane leaves it: beside the one that runs, with the digest git pins
+	w.git("releases", strings.Replace(shopPin, "sha-1", "sha-2", 1))
+	dir := filepath.Join(releaseDir, "shop", "sha-2")
+	digest := strings.Fields(shopPin)[3]
+	_ = node.Write(w.box.n, filepath.Join(dir, "shop.container"), node.File{Data: []byte(strings.Replace(acctAppFile, "sha-1", "sha-2", 1)), Mode: 0o644})
+	_ = node.Write(w.box.n, filepath.Join(dir, ".monkeydo-digest"), node.File{Data: []byte(digest + "\n"), Mode: 0o644})
+	current := func() string {
+		v, _ := os.Readlink(w.box.n.Path(filepath.Join(releaseDir, "shop", "current")))
+		return v
+	}
+
+	w.box.sickWhen = "sha-2"
+	res := w.appTick("assembly")
+	if run, _ := w.at("assembly", "shop.container"); res.OK() || run != acctAppFile || current() != "sha-1" {
+		t.Fatalf("ok %v, run %q, current %s", res.OK(), run, current())
+	}
+
+	w.box.sickWhen = ""
+	res = w.appTick("assembly")
+	evs := res.Events(engine.TickFacts{Node: "n"})
+	if !res.OK() || current() != "sha-2" || len(evs) != 2 || evs[0].App != "shop" || evs[0].Version != "sha-2" || evs[0].Verdict != engine.Pass {
+		t.Fatalf("ok %v, current %s, events %+v", res.OK(), current(), evs)
+	}
+}
+
+func TestAnAppInTwoScopesIsRefused(t *testing.T) {
+	w := accountAppWorld(t)
+	w.git("apps/shop/shop.container.d/node.conf", appDrop)
+	if _, err := CheckApps(engine.Source{Checkout: w.checkout, Node: "mutable/n"}); err == nil || !strings.Contains(err.Error(), "another scope") {
+		t.Fatalf("error %v", err)
 	}
 }

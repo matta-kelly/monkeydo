@@ -28,51 +28,100 @@ type tickRun struct {
 	root, state, node string // --root, --state, and the node's name: the last part of --node
 	commit            string // the checkout's full commit
 	commitErr         error  // why it could not be read
-	start, end        time.Time
+	start             time.Time
 	output            *bytes.Buffer // what the engine said during the tick, and nothing else
 }
 
-// publish writes the tick's change_event lines to the journal (engine.Result.Events, one line each, for Loki), and,
-// for a tick that failed, keeps its output in the file the lines' log_ref names. It never fails the tick: what it
-// cannot write it says on stderr. A root that is not "/" has no journal, and says nothing.
-func publish(res engine.Result, t tickRun, stderr io.Writer) {
+// events writes the tick's change_event lines to the journal, for Loki, each when it is true: an app's when its change
+// ends, and the tick's total at its end. For a failure it keeps the tick's output so far in the file the line's log_ref
+// names. It never fails the tick: what it cannot write it says on stderr. A root that is not "/" has no journal, and says
+// nothing.
+type events struct {
+	t      tickRun
+	facts  engine.TickFacts
+	j      *node.Journal // nil: nothing is written
+	stderr io.Writer
+}
+
+func openEvents(t tickRun, stderr io.Writer) *events {
+	e := &events{t: t, stderr: stderr, facts: engine.TickFacts{Node: t.node, Commit: t.commit, Start: t.start}}
 	j, err := node.OpenJournal(t.root)
 	if err != nil {
 		if t.root == "/" {
 			fmt.Fprintf(stderr, "monkeydo: no journal, so the tick's deployed events are not written: %v\n", err)
 		}
-		return
+		return e
 	}
-	defer j.Close()
 	if t.commitErr != nil {
+		defer j.Close()
 		fmt.Fprintf(stderr, "monkeydo: the checkout's commit cannot be read, so the tick's deployed events are not written: %v\n", t.commitErr)
+		return e
+	}
+	e.j = j
+	return e
+}
+
+func (e *events) close() {
+	if e.j != nil {
+		defer e.j.Close()
+	}
+}
+
+// app writes the line of a change that ended, when it deployed an app or failed to change one.
+func (e *events) app(a engine.Applied) {
+	if e.j == nil {
 		return
 	}
-	facts := engine.TickFacts{Node: t.node, Commit: t.commit, Start: t.start, End: t.end}
+	if a.App != "" && a.Failure != nil {
+		e.keep()
+	}
+	if line, ok := e.facts.App(a); ok {
+		e.write(line)
+	}
+}
+
+// total writes the tick's own line.
+func (e *events) total(res engine.Result, end time.Time) {
+	if e.j == nil {
+		return
+	}
+	e.facts.End = end
 	if !res.OK() {
-		abs, err := filepath.Abs(filepath.Join(t.state, "logs", facts.Run()+".log"))
-		if err == nil {
-			err = keepLog(abs, t.output.Bytes(), t.end)
-		}
-		if err != nil {
-			fmt.Fprintf(stderr, "monkeydo: the failed tick's output is not kept: %v\n", err)
-		} else {
-			facts.LogRef = t.node + ":" + abs
-		}
+		e.keep()
 	}
-	for _, e := range res.Events(facts) {
-		line, err := json.Marshal(e)
-		if err == nil {
-			prio := 6
-			if e.Verdict != engine.Pass {
-				prio = 3
-			}
-			err = j.Write(eventIdentifier, prio, string(line))
-		}
-		if err != nil {
-			fmt.Fprintf(stderr, "monkeydo: a deployed event is not written: %v\n", err)
-		}
+	e.write(res.Total(e.facts))
+}
+
+// keep keeps the tick's output so far where log_ref says it is.
+func (e *events) keep() {
+	path, err := filepath.Abs(filepath.Join(e.t.state, "logs", e.facts.Run()+".log"))
+	if err == nil {
+		err = keepLog(path, e.t.output.Bytes(), time.Now())
 	}
+	if err != nil {
+		e.say("the failed tick's output is not kept", err)
+		return
+	}
+	e.facts.LogRef = e.t.node + ":" + path
+}
+
+func (e *events) write(ev engine.Event) {
+	line, err := json.Marshal(ev)
+	if err == nil {
+		prio := 6
+		if ev.Verdict != engine.Pass {
+			prio = 3
+		}
+		err = e.j.Write(eventIdentifier, prio, string(line))
+	}
+	if err != nil {
+		e.say("a deployed event is not written", err)
+	}
+}
+
+func (e *events) say(what string, err error) {
+	stderr := e.stderr
+	fmt.Fprintf(stderr, "monkeydo: %s: %v\n", what, err)
 }
 
 // keepLog writes a failed tick's output at path (mode 0600, as the tick's status is) and removes the outputs of ticks

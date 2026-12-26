@@ -14,8 +14,8 @@ import (
 const EventsSchemaVersion = 1
 
 // Event is one change_event line: monkeydo's record of one deploy on one node, for Loki. Its fields are the contract's,
-// and its descriptions are there. One tick makes one line for each app release it changed (step "release") and one for
-// the tick (step "total").
+// and its descriptions are there. One tick makes one line for each app it deployed or failed to change (step "release")
+// and one for the tick (step "total").
 type Event struct {
 	SchemaVersion int     `json:"schema_version"`
 	TS            string  `json:"ts"`
@@ -60,30 +60,44 @@ type TickFacts struct {
 // Run is the id every line of the tick shares: the node and the start of the tick, to the millisecond.
 func (f TickFacts) Run() string { return f.Node + "-" + f.Start.UTC().Format("20060102T150405.000Z") }
 
-// Events are the change_event lines of the tick: one for each app release it tried to change, then its total. The
-// verdicts and the reasons are the ones the result holds: nothing is judged twice.
+// line is what every line of the tick holds: a step that ended, how long it took, and a pass until something says else.
+func (f TickFacts) line(step string, end time.Time, took time.Duration) Event {
+	return Event{SchemaVersion: EventsSchemaVersion, TS: end.UTC().Format(time.RFC3339), Source: "monkeydo", Event: "deployed",
+		Layer: "deploy", Run: f.Run(), Step: step, Verdict: Pass, Repo: declarationRepo, Commit: f.Commit, Node: f.Node,
+		DurationS: took.Seconds()}
+}
+
+// App is the line of one change: a deploy that held (the change's New), or an app's change that failed. ok is false for
+// any other change, which deploys no app.
+func (f TickFacts) App(a Applied) (e Event, ok bool) {
+	if a.App == "" || (!a.New && a.Failure == nil) {
+		return Event{}, false
+	}
+	e = f.line("release", a.End, a.Took)
+	e.App, e.Version = a.App, strings.TrimPrefix(a.Version, "v")
+	if a.Failure != nil {
+		check := checkName(a.Lane, *a.Failure)
+		e.Verdict, e.FailedCheck, e.Reason, e.LogRef = a.Failure.verdict(), check, a.Failure.account(check, ""), f.LogRef
+	}
+	return e, true
+}
+
+// Events are the change_event lines of the tick, in order: one for each app it deployed or failed to change, then its
+// total.
 func (r Result) Events(f TickFacts) []Event {
-	base := func(step string, end time.Time, took time.Duration) Event {
-		return Event{SchemaVersion: EventsSchemaVersion, TS: end.UTC().Format(time.RFC3339), Source: "monkeydo", Event: "deployed",
-			Layer: "deploy", Run: f.Run(), Step: step, Repo: declarationRepo, Commit: f.Commit, Node: f.Node,
-			DurationS: took.Seconds()}
-	}
 	var out []Event
-	for _, g := range r.apps() {
-		e := base("release", g.end, g.took)
-		e.App, e.Version, e.Verdict = g.app, strings.TrimPrefix(g.version, "v"), Pass
-		if g.failed != nil {
-			check := checkName(g.failed.Lane, *g.failed.Failure)
-			e.Verdict = g.failed.Failure.verdict()
-			e.FailedCheck, e.Reason, e.LogRef = check, g.failed.Failure.account(check, 0), f.LogRef
-			if g.verdict == Fail {
-				e.Verdict = Fail
-			}
+	for _, a := range r.Applied {
+		if e, ok := f.App(a); ok {
+			out = append(out, e)
 		}
-		out = append(out, e)
 	}
-	total := base("total", f.End, f.End.Sub(f.Start))
-	total.Verdict = Pass
+	return append(out, r.Total(f))
+}
+
+// Total is the tick's own line. The node is at the commit, "deployed", when the tick left nothing: one that left changes
+// for the next tick is the emitter's own work so far, an "operation". A failure is a deploy of the commit that failed.
+func (r Result) Total(f TickFacts) Event {
+	total := f.line("total", f.End, f.End.Sub(f.Start))
 	var first *Failure
 	firstCheck, n := "", 0
 	for _, lane := range r.Lanes {
@@ -99,74 +113,26 @@ func (r Result) Events(f TickFacts) []Event {
 		}
 	}
 	if first != nil {
-		total.FailedCheck, total.Reason, total.LogRef = firstCheck, first.account(firstCheck, n-1), f.LogRef
+		more := ""
+		if n > 1 {
+			more = fmt.Sprintf(" %d more failed in this tick.", n-1)
+		}
+		if len(r.Left) > 0 {
+			more += fmt.Sprintf(" %d changes left for the next tick.", len(r.Left))
+		}
+		total.FailedCheck, total.Reason, total.LogRef = firstCheck, first.account(firstCheck, more), f.LogRef
 	} else if len(r.Left) > 0 {
-		// a tick that left changes for the next one is a pass, and says what it left
 		var things []string
 		for _, l := range r.Left {
 			things = append(things, filepath.Base(l.Thing))
 		}
+		total.Event = "operation"
 		total.Reason = fmt.Sprintf("%d changes left for the next tick, for want of time (the tick's limit): %s", len(r.Left), strings.Join(things, ", "))
 		if rs := []rune(total.Reason); len(rs) > reasonMax {
 			total.Reason = string(rs[:reasonMax-3]) + "..."
 		}
 	}
-	return append(out, total)
-}
-
-// appDeploy is what the tick did to one app: every change that belongs to its release, the release's own and the
-// Quadlet files that run it.
-type appDeploy struct {
-	app, version string
-	end          time.Time
-	took         time.Duration
-	failed       *Applied // the first change of the app that failed
-	verdict      string   // fail when any failure of the app's is a fail
-}
-
-// apps are the apps the tick deployed, in the order their first change was made: each one whose version the tick
-// changed, and each one a change of which failed (a container that did not settle on the release that did, or on an
-// unchanged one). One line each, since one app's deploy on one node is one thing: its verdict is its worst change's.
-func (r Result) apps() []appDeploy {
-	var out []appDeploy
-	index := map[string]int{}
-	changed := map[string]bool{}
-	for i := range r.Applied {
-		a := &r.Applied[i]
-		if a.App == "" {
-			continue
-		}
-		n, ok := index[a.App]
-		if !ok {
-			n = len(out)
-			index[a.App] = n
-			out = append(out, appDeploy{app: a.App, version: a.Version})
-		}
-		g := &out[n]
-		if a.New {
-			changed[a.App] = true
-			g.version = a.Version
-		}
-		g.took += a.Took
-		if a.End.After(g.end) {
-			g.end = a.End
-		}
-		if a.Failure != nil {
-			if g.failed == nil {
-				g.failed = a
-			}
-			if a.Failure.verdict() == Fail {
-				g.verdict = Fail
-			}
-		}
-	}
-	var kept []appDeploy
-	for _, g := range out {
-		if changed[g.app] || g.failed != nil {
-			kept = append(kept, g)
-		}
-	}
-	return kept
+	return total
 }
 
 // checkName names what failed: the lane and its thing, or the lane alone when the lane itself failed.
@@ -187,9 +153,9 @@ func (f Failure) verdict() string {
 }
 
 // account is the reason a line gives: what broke, from the failure's own reason, and how to recover, by the step it
-// failed at. more is how many other failures the tick had. It fits the contract's length by cutting the failure's own
+// failed at, and more, what else the tick has to say. It fits the contract's length by cutting the failure's own
 // words, never the recovery.
-func (f Failure) account(check string, more int) string {
+func (f Failure) account(check, more string) string {
 	var how string
 	switch f.Step {
 	case "plan":
@@ -203,9 +169,7 @@ func (f Failure) account(check string, more int) string {
 	default:
 		how = "Read the output at log_ref."
 	}
-	if more > 0 {
-		how += fmt.Sprintf(" %d more failed in this tick.", more)
-	}
+	how += more
 	head := fmt.Sprintf("%s failed at %s: ", check, f.Step)
 	tail := " " + how
 	room := reasonMax - utf8.RuneCountInString(head) - utf8.RuneCountInString(tail)

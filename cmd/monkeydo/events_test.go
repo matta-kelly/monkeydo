@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/matta-kelly/monkeydo/engine"
 	"github.com/matta-kelly/monkeydo/internal/contract"
 )
 
@@ -158,6 +159,57 @@ func TestAFailedTickKeepsItsOutputOnlyAndTheLineNamesTheFile(t *testing.T) {
 	j.lines(t, 1)
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("the old output is still there: %v", err)
+	}
+}
+
+func TestAnAppsLineIsWrittenWhenItsChangeEnds(t *testing.T) {
+	root := t.TempDir()
+	j := newJournal(t, root)
+	output := bytes.NewBufferString("what the tick said so far\n")
+	e := openEvents(tickRun{root: root, state: t.TempDir(), node: "n", commit: strings.Repeat("a", 40), start: time.Now(), output: output}, os.Stderr)
+	defer e.close()
+
+	e.app(engine.Applied{Lane: "releases", Thing: "shop", AppRef: engine.AppRef{App: "shop", Version: "2"}, End: time.Now()}) // a fetch is no deploy
+	e.app(engine.Applied{Lane: "containers", Thing: "/x/shop.kube", AppRef: engine.AppRef{App: "shop", Version: "2", New: true}, End: time.Now()})
+	if l := j.lines(t, 1)[0]; l["app"] != "shop" || l["step"] != "release" || l["verdict"] != "pass" {
+		t.Fatalf("line: %v", l)
+	}
+
+	e.app(engine.Applied{Lane: "containers", Thing: "/x/cart.kube", AppRef: engine.AppRef{App: "cart", Version: "3", New: true}, End: time.Now(),
+		Failure: &engine.Failure{Thing: "/x/cart.kube", Step: "healthy", Reason: "cart.service is not active"}})
+	l := j.lines(t, 1)[0]
+	ref, _ := l["log_ref"].(string)
+	kept, err := os.ReadFile(strings.TrimPrefix(ref, "n:"))
+	if l["app"] != "cart" || l["verdict"] != "fail" || err != nil || string(kept) != output.String() {
+		t.Fatalf("line: %v, kept %q (%v)", l, kept, err)
+	}
+}
+
+func TestATickFetchesAnAppAndLeavesItsCurrentToItsUnits(t *testing.T) {
+	checkout, root, state := setup(t, "dazoo/x.conf")
+	pin := func(app string) {
+		p := filepath.Join(checkout, "nodes/mutable/n")
+		_ = os.MkdirAll(filepath.Join(p, "releases"), 0o755)
+		_ = os.MkdirAll(filepath.Join(p, "apps", app), 0o755)
+		_ = os.WriteFile(filepath.Join(p, "releases", app), []byte(app+" 2 localhost:1/x/"+app+" sha256:"+strings.Repeat("0", 64)+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(p, "apps", app, "x"), nil, 0o644) // git keeps no empty folder
+	}
+	pin("cart")
+	pin("shop")
+	// shop's version is on the node already, and no unit runs it; cart's cannot be fetched
+	_ = os.MkdirAll(filepath.Join(root, "usr/local/lib/shop/2"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "usr/local/lib/shop/2/.monkeydo-digest"), []byte("sha256:"+strings.Repeat("0", 64)+"\n"), 0o644)
+	gitCheckout(t, checkout)
+	j := newJournal(t, root)
+
+	code, out := call("run", "--checkout", checkout, "--node", "mutable/n", "--root", root, "--state", state, "--lanes", "releases")
+
+	lines := j.lines(t, 2)
+	if code != 1 || lines[0]["app"] != "cart" || lines[0]["verdict"] != "error" || lines[1]["step"] != "total" {
+		t.Fatalf("exit %d, lines %v\n%s", code, lines, out)
+	}
+	if v, err := os.Readlink(filepath.Join(root, "usr/local/lib/shop/current")); err == nil {
+		t.Fatalf("no unit of shop ran, and its current is %s", v)
 	}
 }
 

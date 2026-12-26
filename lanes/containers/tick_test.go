@@ -45,6 +45,20 @@ func TestAProbeThatFailsAfterTheTickCanWaitIsSaidByAppAndFailTime(t *testing.T) 
 	}
 }
 
+func TestAnAppWhoseProbesTogetherOutlastTheTickIsSaid(t *testing.T) {
+	want := render(sysmanticYaml, nil)
+	// the same app with a second unit: each fails in 48s, inside a tick of 180s less 90s, and the two in 96s, outside it
+	want["web.kube"], want["web.yaml"] = []byte(strings.ReplaceAll(string(want["app.kube"]), "app.yaml", "web.yaml")), want["app.yaml"]
+	owners := map[string]engine.AppRef{"app.kube": {App: "shop"}, "web.kube": {App: "shop"}}
+	lines, err := gaps(want, owners, 180*time.Second)
+	if err != nil || len(lines) != 1 || !strings.Contains(lines[0], "shop: its first 2 units start in one change, and their probes together take 96s") {
+		t.Fatalf("lines %q, err %v", lines, err)
+	}
+	if lines, _ := gaps(want, owners, 300*time.Second); len(lines) != 0 {
+		t.Fatalf("inside the tick: %q", lines)
+	}
+}
+
 func itoa(n int) string { return fmt.Sprint(n) }
 
 func TestTheTickLimitIsReadFromTheCheckoutsUnit(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,8 +18,9 @@ import (
 // An app is a release whose run files are Quadlets: its repo ships them, and the node adds its own side. git has the
 // node's side beside the scope's own Quadlets, one Quadlet drop-in folder for each of the app's files
 // (<file>.container.d/<name>.conf): nodes/<node>/apps/<app>/ for the system, nodes/<node>/users/<account>/apps/<app>/
-// for an account. The scope's lane puts the release's files from /usr/local/lib/<app>/current and git's drop-ins side
-// by side in the scope's folder, so a new release or a new drop-in is a change like any other.
+// for an account. The scope's lane puts the release's files from /usr/local/lib/<app>/<version> and git's drop-ins side
+// by side in the scope's folder. All of an app that moved is one change, and current names the version whose units all
+// held: the change moves it last (unitchange.go), so it is the version that runs, and its move is the deploy.
 //
 // A release's files are Quadlets and the Kubernetes YAML its .kube files play (Yaml=, ConfigMap=), which is a file of
 // that unit and no unit of its own (data).
@@ -117,7 +119,8 @@ func (a app) DropIns(src engine.Source) (map[string][]byte, error) {
 }
 
 // CheckApps proves git's side of each app, the system's and every account's: a pin in releases, and, for the system's,
-// drop-ins that keep it in its own user namespace.
+// drop-ins that keep it in its own user namespace. An app is in one scope: its release has one current, which its scope
+// moves.
 func CheckApps(src engine.Source) (int, error) {
 	rels, err := releases.Read(src)
 	if err != nil {
@@ -128,7 +131,12 @@ func CheckApps(src engine.Source) (int, error) {
 		pinned[r.Name] = true
 	}
 	n := 0
+	scopes := map[string]app{}
 	for _, a := range allApps(src) {
+		if other, ok := scopes[a.name]; ok {
+			return n, fmt.Errorf("app %s is also in another scope, as %s: a release runs in one", a, other)
+		}
+		scopes[a.name] = a
 		if !pinned[a.name] {
 			return n, fmt.Errorf("app %s has no pin in releases, so the node has no run files for it", a)
 		}
@@ -158,19 +166,39 @@ func AppReleases(src engine.Source) []string {
 	return out
 }
 
-// renderApps adds each app's run files from its current release, and git's drop-ins, to want, the render of the
-// system's folder or of a's account's. It refuses an app whose release is not on the node, a file of the system's that
-// sets UserNS, a container of the system's with no drop-in, a drop-in for a file the release lacks, and, for the
-// system's, a file named as one of dazoo's.
-func renderApps(n node.Node, src engine.Source, account string, want map[string][]byte) (map[string]engine.AppRef, error) {
+// runningHas is whether file is one of the version of app that runs.
+func runningHas(n node.Node, app, file string) bool {
+	_, err := os.Stat(n.Path(filepath.Join(releaseDir, app, "current", file)))
+	return err == nil
+}
+
+// renderApps adds each app's run files from its release, and git's drop-ins, to want, the render of the system's folder
+// or of a's account's. The release is git's version once it is on the node, and until then the one that runs, so a
+// release that did not fetch leaves its own app as it is and holds back no other. An app that never ran here, with
+// nothing in its scope's folder (there), is left out until its release is fetched. It refuses an app whose release is not
+// on the node, a file of the system's that sets UserNS, a container of the system's with no drop-in, a drop-in for a file
+// the release lacks, and, for the system's, a file named as one of dazoo's.
+func renderApps(n node.Node, src engine.Source, account string, there func(file string) bool, want map[string][]byte) (map[string]engine.AppRef, error) {
 	owners := map[string]engine.AppRef{}
+	pins := map[string]releases.Release{}
+	rels, _ := releases.Read(src) // a list that does not read is the releases lane's to refuse
+	for _, r := range rels {
+		pins[r.Name] = r
+	}
 	for _, a := range apps(src, account) {
 		drops, err := a.DropIns(src)
 		if err != nil {
 			return nil, err
 		}
-		cur := filepath.Join(releaseDir, a.name, "current")
-		version, _ := os.Readlink(n.Path(cur))
+		version := releases.Running(n, a.name)
+		pin, pinned := pins[a.name]
+		if pinned && releases.Staged(n, pin) {
+			version = pin.Version
+		}
+		if version == "" && pinned && !slices.ContainsFunc(dropInFiles(drops), there) {
+			continue
+		}
+		cur := filepath.Join(releaseDir, a.name, version)
 		ref := engine.AppRef{App: a.name, Version: version}
 		entries, err := os.ReadDir(n.Path(cur))
 		if err != nil {

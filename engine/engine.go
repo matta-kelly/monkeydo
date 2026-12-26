@@ -37,7 +37,7 @@ type Change interface {
 // AppRef names the app release a change belongs to, and whether the change puts that release's version in place.
 type AppRef struct {
 	App, Version string
-	New          bool // the change puts Version in place: the app's version changes this tick
+	New          bool // the change is the deploy: when it holds, the app runs Version, and it did not before
 }
 
 // An AppChange is a change that belongs to an app's release: the release itself, or a Quadlet file or drop-in that
@@ -120,8 +120,10 @@ func (r Result) Things(lane string) []string {
 	return out
 }
 
-// Run takes each lane through one tick, in order, and keeps rec up to date: what each lane owns after it.
-func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writer) Result {
+// Run takes each lane through one tick, in order, and keeps rec up to date: what each lane owns after it. Each change it
+// tried is given to each when it ends, so what is said of a change does not wait for the rest of the tick, which may be
+// ended before it is done.
+func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writer, each ...func(Applied)) Result {
 	res := Result{Failed: map[string][]Failure{}}
 	for _, lane := range lanes {
 		name := lane.Name()
@@ -135,7 +137,6 @@ func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writ
 		}
 		owned := set(want)
 		was := set(prev)
-		changed := map[string]bool{}
 		for _, c := range changes {
 			start := time.Now()
 			f, left := apply(ctx, name, c, log)
@@ -156,6 +157,9 @@ func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writ
 				}
 			}
 			res.Applied = append(res.Applied, ap)
+			for _, say := range each {
+				say(ap)
+			}
 			if f != nil {
 				res.Failed[name] = append(res.Failed[name], *f)
 				// the thing stays as it was, so its ownership does too
@@ -168,17 +172,30 @@ func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writ
 			}
 			if c.Owned() {
 				owned[c.Thing()] = true
-				changed[c.Thing()] = true
 			} else {
 				delete(owned, c.Thing())
 			}
 		}
 		rec.Set(name, keys(owned))
+	}
+	// what the node holds is said after every lane has run: an app's version is current only once its units run it
+	for _, lane := range lanes {
 		if rr, ok := lane.(ReleaseReporter); ok {
-			res.Releases = append(res.Releases, rr.Releases(src, changed)...)
+			res.Releases = append(res.Releases, rr.Releases(src, res.deployed())...)
 		}
 	}
 	return res
+}
+
+// deployed names each app or program whose version the tick changed.
+func (r Result) deployed() map[string]bool {
+	out := map[string]bool{}
+	for _, a := range r.Applied {
+		if a.New && a.Failure == nil {
+			out[a.App] = true
+		}
+	}
+	return out
 }
 
 // apply takes one change through fix and health, and puts it back when health fails. It returns the failure, or nil

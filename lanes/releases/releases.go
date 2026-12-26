@@ -8,6 +8,9 @@
 // before it, so a program still running from the previous version keeps its files until it lets go. Older versions
 // are removed. A switch that does not read back is put back to the previous version.
 //
+// An app's release is only fetched here: current is the version the app runs, so the containers lane moves it, when the
+// app's units run the new one (MakeCurrent).
+//
 // Each program bin= names, a path in the release, is linked from /usr/local/bin by its file name, through current, so
 // a new version needs no new link. A link the line no longer names, or of a release that left git, goes. A file in
 // /usr/local/bin the lane did not link is never replaced.
@@ -27,6 +30,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/matta-kelly/monkeydo/engine"
@@ -61,6 +65,7 @@ type Lane struct {
 	AuthFile string       // default /etc/dazoo/registry-auth.json: the registry login, used when it is on the node
 	HTTP     *http.Client // default: a client with a five-minute limit
 	Scheme   string       // the registry's scheme, default https (a test's registry may be plain http)
+	Apps     []string     // the releases that run as apps: the lane fetches one, and the containers lane makes it current
 	Blobs    string       // a store of fetched blobs (an OCI image layout) to read each blob from in place of the network
 }
 
@@ -68,7 +73,7 @@ func (Lane) Name() string { return "releases" }
 
 func (l Lane) paths() Lane {
 	if l.Dir == "" {
-		l.Dir = "/usr/local/lib"
+		l.Dir = libDir
 	}
 	if l.BinDir == "" {
 		l.BinDir = "/usr/local/bin"
@@ -182,6 +187,9 @@ func parse(f io.Reader, programs map[string]string) ([]Release, error) {
 	return out, sc.Err()
 }
 
+// libDir is where releases are kept.
+const libDir = "/usr/local/lib"
+
 // marker is the file in a version's folder that names the digest it was installed from.
 const marker = ".monkeydo-digest"
 
@@ -268,7 +276,8 @@ func (l Lane) link(name string, want map[string]string) error {
 	return nil
 }
 
-// Plan installs each release whose current is not git's version and digest, and removes each it kept that left git.
+// Plan fetches each app's release that is not on the node, installs each other release whose current is not git's version
+// and digest, and removes each it kept that left git.
 func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]engine.Change, []string, error) {
 	l = l.paths()
 	want, err := Read(src)
@@ -281,7 +290,11 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	for _, r := range want {
 		listed[r.Name] = true
 		names = append(names, r.Name)
-		if !l.installed(r) {
+		if slices.Contains(l.Apps, r.Name) {
+			if !Staged(l.Node, r) || !l.linked(r) {
+				changes = append(changes, &change{l: l, r: r, keep: true, app: true})
+			}
+		} else if !l.installed(r) {
 			changes = append(changes, &change{l: l, r: r, keep: true, fresh: !l.fetched(r)})
 		}
 	}
@@ -329,6 +342,42 @@ type change struct {
 	keep bool // false: the release left git, and its folder goes
 	// fresh: git's version is not in place yet. false for a release whose version is there and only its links change
 	fresh bool
+	// app: the release runs as an app, so the lane only fetches it. It is current when its units run it (MakeCurrent)
+	app bool
+}
+
+// Staged is whether the version r pins is on the node, from r's digest, current or not.
+func Staged(n node.Node, r Release) bool {
+	got, err := os.ReadFile(n.Path(filepath.Join(libDir, r.Name, r.Version, marker)))
+	return err == nil && strings.TrimSpace(string(got)) == r.Digest
+}
+
+// Running is the version of an app that runs, "" for one that never did: what its current link names.
+func Running(n node.Node, app string) string {
+	v, _ := os.Readlink(n.Path(filepath.Join(libDir, app, "current")))
+	return v
+}
+
+// MakeCurrent makes version the app's current one, and the one before it prev. It is the last step of an app's deploy,
+// taken when each of its units runs that version, so nothing can fail after current moves, and nothing has to put it back.
+// Then a version that is neither goes: one that was fetched and that the app never took is held by nothing.
+func MakeCurrent(n node.Node, app, version string) error {
+	home := n.Path(filepath.Join(libDir, app))
+	before := Running(n, app)
+	beforePrev, _ := os.Readlink(filepath.Join(home, "prev"))
+	if before != "" {
+		if err := link(home, "prev", before); err != nil {
+			return err
+		}
+	}
+	if err := link(home, "current", version); err != nil {
+		if beforePrev == "" {
+			return errors.Join(err, rmLink(home, "prev"))
+		}
+		return errors.Join(err, link(home, "prev", beforePrev))
+	}
+	clean(home, version, before)
+	return nil
 }
 
 func (c *change) Thing() string { return c.r.Name }
@@ -364,6 +413,19 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 	beforePrev, _ := os.Readlink(filepath.Join(home, "prev"))
 	dir := filepath.Join(home, c.r.Version)
 	_, hadDir := os.Stat(dir)
+	if c.app {
+		if !Staged(c.l.Node, c.r) {
+			if before == c.r.Version {
+				return nil, fmt.Errorf("%s runs %s from another digest: publish the change as a new version", c.r.Name, c.r.Version)
+			}
+			if err := c.fetch(ctx, home, dir); err != nil {
+				return nil, err
+			}
+			clean(home, c.r.Version, before, beforePrev)
+		}
+		// a program of the app is linked through current, so its link holds for each version the app takes
+		return relink, c.l.link(c.r.Name, want)
+	}
 	undo := func(context.Context) error {
 		var errs []error
 		if before != "" {
@@ -394,17 +456,22 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 		return undo, err
 	}
 	// a version neither current nor prev is held by nothing: it goes
-	keepers := map[string]bool{c.r.Version: true, before: true}
 	if before == c.r.Version {
-		keepers[beforePrev] = true
+		clean(home, before, beforePrev)
+	} else {
+		clean(home, c.r.Version, before)
 	}
+	return undo, c.l.link(c.r.Name, want)
+}
+
+// clean removes each version in home but keep.
+func clean(home string, keep ...string) {
 	entries, _ := os.ReadDir(home)
 	for _, e := range entries {
-		if e.IsDir() && !keepers[e.Name()] && !strings.HasPrefix(e.Name(), ".") {
+		if e.IsDir() && !slices.Contains(keep, e.Name()) && !strings.HasPrefix(e.Name(), ".") {
 			_ = os.RemoveAll(filepath.Join(home, e.Name()))
 		}
 	}
-	return undo, c.l.link(c.r.Name, want)
 }
 
 // fetch puts the release in dir (paths on this machine, under the node's root), proved by its digest, through a folder beside it renamed into place. A dir already
@@ -482,7 +549,11 @@ func (c *change) Healthy(context.Context) error {
 		}
 		return nil
 	}
-	if !c.l.fetched(c.r) {
+	if c.app {
+		if !Staged(c.l.Node, c.r) {
+			return fmt.Errorf("%s %s is not there from %s", c.r.Name, c.r.Version, c.r.Digest)
+		}
+	} else if !c.l.fetched(c.r) {
 		return fmt.Errorf("%s/current is not %s from %s", c.l.home(c.r.Name), c.r.Version, c.r.Digest)
 	}
 	if !c.l.linked(c.r) {

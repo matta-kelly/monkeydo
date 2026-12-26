@@ -43,7 +43,7 @@ Rules that hold for every lane:
 
 | Output | Where | What it holds |
 | --- | --- | --- |
-| tick status | `/var/lib/monkeydo/tick.json` (mode 0600) | When the tick ran, the version, the checkout's commit, and each lane's outcome. Each failure names its thing, its step (`plan`, `fix`, `healthy` or `rollback`) and its reason, so no reader parses the log. Also the releases the node holds, and the changes left for the next tick (`left`) |
+| tick status | `/var/lib/monkeydo/tick.json` (mode 0600) | When the tick ran, the version, the checkout's commit, and each lane's outcome. Each failure names its thing, its step (`plan`, `fix`, `healthy` or `rollback`) and its reason, so no reader parses the log. Also the releases the node holds (for an app, the version it runs), and the changes left for the next tick (`left`) |
 | deploy events | the journal, identifier `monkeydo`, for Loki | `change_event` lines, one JSON object each (`engine/event.go`) |
 | failed tick's output | `/var/lib/monkeydo/logs/<run>.log` (mode 0600) | The output of that tick only. Kept 30 days, as long as Loki keeps the line that points to it |
 | unit metrics | `/var/lib/alloy/textfile/monkeydo_units.prom` | The units that should run, and their state ([below](#units-that-should-run)) |
@@ -52,10 +52,10 @@ Rules that hold for every lane:
 
 `releases` lists each release the node holds:
 
-- its app, build and digest
+- its app, build and digest. For an app this is the version that runs, never one that was only fetched
 - the `revision` and `source` its OCI artifact names (the manifest's `org.opencontainers.image.revision` and `.source`
   annotations). Both are empty for a tarball
-- whether this tick changed it
+- whether this tick changed it: installed a program, or deployed an app
 
 The releases lane keeps the two annotations beside the installed version (`.monkeydo-provenance`). So a held release
 reports them with no registry call. `monkeydo status` shows each release, so you can trace a change from its push to
@@ -65,16 +65,20 @@ the running pod.
 
 Each tick writes these `change_event` lines:
 
-- one line for each app the tick deployed (`step` "release": `app`, `version`, `verdict`, `duration_s`). An app is
-  deployed when the tick changed its release's version, or when one of its changes failed (its release, or a Quadlet
-  that runs it), so a container that does not settle names its app. Its verdict is its worst change
+- one line for each app the tick deployed (`step` "release": `app`, `version`, `verdict`, `duration_s`), written when its
+  change ends. `pass` means that each unit of the app that the version moved was restarted on it and held, and that
+  `current` then moved to it ([apps](#containers)). For a program with no unit, it means the program is installed
+- a change of an app that failed is a line too: its release did not fetch (`error`), or a unit did not settle (`fail`)
+- an app left for the next tick has no line. The tick that starts it writes it. A change of an app's settings alone is no
+  deploy, and has no line when it holds
 - then one line for the tick (`step` "total"). A tick that changes nothing writes only this
-- every line has `event` "deployed", the `node`, `repo` "dazoo", and the checkout's `commit`
+- every line has the `node`, `repo` "dazoo", the checkout's `commit`, and `event` "deployed". Only the total of a tick that
+  left changes for the next one has `event` "operation": the node is not at the commit yet
 - a total that is `fail` or `error` names `failed_check`, a `reason` (what broke, and how to recover), and a `log_ref`
   (`<node>:<path>`, the file in `/var/lib/monkeydo/logs`)
 - a machine with no journal (`--root` another folder) writes no lines
 
-The contract is dazoo's `nodes/immutable/zookeeper/loki/change-event.schema.json`. The tests hold each line to it, and
+The contract is crate's `share/change-event.schema.json`. The tests hold each line to it, and
 fail when it is not there, so run them under crate, which gives every check its path in `$CRATE_CHANGE_EVENT_SCHEMA`.
 
 ## Lanes
@@ -138,6 +142,10 @@ The declaration is a folder, with one file for each release:
 On the host:
 
 - each version is kept at `/usr/local/lib/<name>/<version>`, with `current` and `prev` links
+- an app's release (one with a folder in `apps/`) is only fetched here. `current` is the version the app runs, and the
+  containers lane moves it, when the app's units run the new one. A fetched version that the app never took goes when the
+  next one comes
+- a version is published once: an app's version that comes back with another digest while it runs is refused
 - the lane proves a release by its digest before it unpacks it. It refuses an archive path or link that leaves its
   folder
 - the version before stays as `prev`, so a program that still runs from it keeps its files. Older versions are removed
@@ -184,7 +192,15 @@ to the account's `~/.config/containers/systemd`, in its own systemd.
 - git holds the node's side in `apps/<app>/`: one drop-in for each of the app's files, `<file>.container.d/<name>.conf`
   or `<file>.kube.d/<name>.conf` (network, ports, registry login, order)
 - all go into `/etc/containers/systemd`. A new release or drop-in restarts only what it changed (a `.kube` when it or its
-  YAML changes), and a unit that does not settle is put back
+  YAML changes)
+- an app is one change, whatever its units: its files are written, each unit they move is restarted and must settle, and
+  then `current` moves to the version. If one unit does not settle, the whole app is put back. A unit that the new
+  version lacks goes, and comes back, with the rest
+- `current` moves last, so it names the version that runs. A tick that leaves the app, fails or is ended leaves it as it
+  was, and the next tick takes the change again
+- a release that did not fetch holds back only its own app, which stays at the version it runs
+- an app with a unit that git declares stopped is deployed when the stop ends
+- an app is in one scope: the system's, or one account's
 - each app file runs in its own user namespace: its drop-in must set `UserNS=auto`, and an app file that sets `UserNS`
   is refused, in `check` and on the node
 
@@ -351,14 +367,15 @@ tick's limit is nearer.
 
 **A unit that does not fit waits.** The containers lane gets the tick's limit less 30 seconds (for the git fetch before
 it, and the units lane, record and events after it). Before it writes a unit's files, it asks whether the unit can start
-in the time left: a gated pod's start timeout plus the stop after it, or about 30 seconds for any other unit. A unit
+in the time left: a gated pod's start timeout plus the stop after it, or about 30 seconds for any other unit. An app of
+several units needs the sum of theirs. A unit
 that does not fit is left as it was, files and all, for the next tick:
 
 ```
 monkeydo: containers: /etc/containers/systemd/board.kube: left for the next tick: board.service may need 2m33s to start and the tick has 1m12s left
 ```
 
-- this is not a failure. The total line is a pass whose `reason` says what it left (`2 changes left for the next tick,
+- this is not a failure. The total line is a pass of `event` "operation" whose `reason` says what it left (`2 changes left for the next tick,
   for want of time (the tick's limit): a.kube, b.kube`), and `tick.json` lists them in `left`
 - the first unit of a tick always runs. A unit that alone needs more than the tick has is the probe warning's job, and
   never deploying it would be worse
@@ -379,6 +396,7 @@ Each tick says, in its log, what the gate lacks for every `.kube` the lane rende
 | `<app>: restartPolicy is Always, not Never: podman restarts a container whose probe fails, so a slow spell kills the app` | the pod has a probe and its `restartPolicy` is not `Never` (or it has none) |
 | (start timeout) | a gated pod's own `TimeoutStartSec=` is shorter than its probe needs |
 | (probe fail time) | a gated pod's probe takes longer to fail than the tick can wait ([above](#the-tick-limit)) |
+| (probe fail time, together) | the gated pods of one app, which start in one change, together take longer to fail than the tick can wait |
 
 Each line starts with `monkeydo: containers: warning: `. `monkeydo check` prints the same lines.
 

@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/matta-kelly/monkeydo/engine"
+	"github.com/matta-kelly/monkeydo/lanes/releases"
 	unitlane "github.com/matta-kelly/monkeydo/lanes/units"
 	"github.com/matta-kelly/monkeydo/node"
 	"github.com/matta-kelly/monkeydo/units"
@@ -261,7 +262,8 @@ func (l Lane) install(ctx context.Context, src engine.Source) (map[string][]byte
 	if err != nil {
 		return nil, sc, nil, err
 	}
-	owners, err := renderApps(l.Node, src, l.Account, want)
+	there := func(file string) bool { _, ok, err := sc.read(ctx, file); return ok || err != nil }
+	owners, err := renderApps(l.Node, src, l.Account, there, want)
 	if err != nil {
 		return nil, sc, nil, err
 	}
@@ -342,8 +344,6 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	if err != nil {
 		return nil, nil, err
 	}
-	changes := l.removals(sc, have, want)
-
 	// a unit git declares stopped (units/stops.go) is written and never restarted or started: the stop is the units lane's
 	stopped := unitlane.StoppedSet(src)
 	scopeName := unitlane.Root
@@ -362,6 +362,51 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 		}
 		return names[i] < names[j]
 	})
+	// deploys is whether an app is at another version than its files here: the tick deploys it. An app with a unit that git
+	// declares stopped runs no version: its files are written, and it is deployed when the stop ends
+	waits := map[string]bool{}
+	for _, name := range names {
+		if ref := owner(owners, name); ref != nil && held(name) {
+			waits[ref.App] = true
+		}
+	}
+	deploys := func(ref *engine.AppRef) bool {
+		return !waits[ref.App] && releases.Running(l.Node, ref.App) != ref.Version
+	}
+
+	// a file that leaves an app with its new version is a part of that change, to go and to come back with the rest of the
+	// app: any other file git lacks is removed first
+	leaves := map[string][]engine.Change{}
+	var gone []string
+	sort.Slice(have, func(i, j int) bool {
+		a, b := dropIn(have[i]) || data(have[i]), dropIn(have[j]) || data(have[j])
+		if a != b {
+			return b // a unit's own file leaves before its drop-ins and its YAML
+		}
+		return have[i] < have[j]
+	})
+	for _, name := range have {
+		if _, ok := want[name]; ok {
+			continue
+		}
+		app := ""
+		for _, ref := range owners {
+			if deploys(&ref) && runningHas(l.Node, ref.App, base(name)) {
+				app = ref.App
+			}
+		}
+		if app == "" {
+			gone = append(gone, name)
+			continue
+		}
+		file, _, err := sc.read(ctx, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		leaves[app] = append(leaves[app], &change{sc: sc, w: l.Window, file: name, job: units.Job(file), held: held(name)})
+	}
+	changes := l.removals(sc, gone, want)
+
 	var paths []string
 	moved := map[string]bool{}
 	before := map[string]prior{} // what each moved file was, to put back
@@ -372,6 +417,15 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 		if err != nil {
 			return nil, nil, err
 		}
+		if ref := owner(owners, name); ref != nil && !dropIn(name) && deploys(ref) && ok && bytes.Equal(data, want[name]) {
+			// the new version's file is there and the app is not at that version: a tick was ended before it judged it. What
+			// it was is the version that runs, so that is what an undo puts back
+			f, had, err := node.Read(l.Node, filepath.Join(releaseDir, ref.App, "current", name))
+			if err != nil {
+				return nil, nil, err
+			}
+			data, ok = f.Data, had
+		}
 		if ok && bytes.Equal(data, want[name]) {
 			same = append(same, name)
 			continue
@@ -379,39 +433,76 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 		moved[name] = true
 		before[name] = prior{data: data, had: ok}
 	}
-	// a unit is restarted once, after all its files are written (unitchange.go): its Quadlet file, its drop-ins, the YAML it
-	// plays; a build it uses is its own unit's, and is put back with it if the unit does not settle
+	// a unit is restarted once, after all its files are written, and an app is one change, whatever its units
+	// (unitchange.go); a build a unit uses is its own unit's, and is put back with it if the unit does not settle
 	var groups []engine.Change
 	handled := map[string]bool{}
 	grouped := map[string]bool{}
+	byApp := map[string]*unitChange{}
+	add := func(g *unitChange, name string) {
+		g.write[name], g.back[name] = want[name], before[name]
+		handled[name] = true
+	}
 	for _, main := range names {
 		if dropIn(main) || data(main) || !restarted[filepath.Ext(main)] || units.Job(want[main]) || held(main) {
 			continue
 		}
-		g := &unitChange{sc: sc, w: l.Window, file: main, app: owner(owners, main), gate: gateFor(want, main), budget: l.Budget,
-			write: map[string][]byte{}, back: map[string]prior{}}
+		g := &unitChange{sc: sc, w: l.Window, file: main, app: owner(owners, main), budget: l.Budget, write: map[string][]byte{}, back: map[string]prior{}}
+		restart := false
+		if g.app != nil {
+			if have := byApp[g.app.App]; have != nil {
+				g = have
+			}
+		}
 		if moved[main] {
-			g.write[main], g.back[main] = want[main], before[main]
+			add(g, main)
+			restart = true
 		}
 		for _, name := range names {
 			if moved[name] && dropIn(name) && base(name) == main {
-				g.write[name], g.back[name] = want[name], before[name]
+				add(g, name)
+				restart = true
 			}
 		}
 		for _, u := range uses(want[main], moved) {
-			g.back[u] = before[u]
 			if data(u) {
-				g.write[u] = want[u]
+				add(g, u)
+			} else {
+				g.back[u] = before[u]
 			}
+			restart = true
 		}
-		if len(g.back) == 0 {
+		if !restart {
 			continue
 		}
-		for name := range g.write {
-			handled[name] = true
-		}
 		grouped[main] = true
+		g.runs = append(g.runs, run{file: main, gate: gateFor(want, main)})
+		if len(g.runs) > 1 {
+			continue
+		}
 		groups = append(groups, g)
+		if g.app != nil {
+			byApp[g.app.App] = g
+		}
+	}
+	// an app's new version is one change with every file of it that moved, a job's too, and moves current last. One that
+	// moves no unit's file (an app of jobs alone, or a release that changed nothing a unit reads) has none to judge
+	for _, name := range names {
+		ref := owner(owners, name)
+		if ref == nil || !deploys(ref) {
+			continue
+		}
+		g := byApp[ref.App]
+		if g == nil {
+			g = &unitChange{sc: sc, w: l.Window, file: name, app: ref, budget: l.Budget, write: map[string][]byte{}, back: map[string]prior{}}
+			byApp[ref.App] = g
+			groups = append(groups, g)
+		}
+		g.leaves = leaves[ref.App]
+		g.deploy = func() error { return releases.MakeCurrent(l.Node, ref.App, ref.Version) }
+		if moved[name] && !handled[name] {
+			add(g, name)
+		}
 	}
 	// what moves for no unit that restarts is written, and nothing is restarted for it
 	for _, name := range names {

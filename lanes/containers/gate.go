@@ -478,12 +478,21 @@ func label(owners map[string]engine.AppRef, file string) string {
 // tick may run (tick, the limit of dazoo-sync.service).
 func gaps(want map[string][]byte, owners map[string]engine.AppRef, tick time.Duration) ([]string, error) {
 	var out []string
+	together := map[string]time.Duration{}
+	count := map[string]int{}
 	for _, file := range kubes(want) {
 		g, err := gateOf(want, file)
 		if err != nil {
 			return nil, err
 		}
 		name := label(owners, file)
+		if ref := owner(owners, file); ref != nil && g.Gated() {
+			together[ref.App] += g.Fail
+			if count[ref.App]++; count[ref.App] > 1 && tick > 0 && together[ref.App] > tick-TickHeadroom {
+				out = append(out, fmt.Sprintf("%s: its first %d units start in one change, and their probes together take %s to fail, longer than the tick can wait, %s; a deploy that cannot serve ends the tick, not the probe",
+					ref.App, count[ref.App], secs(together[ref.App]), secs(tick-TickHeadroom)))
+			}
+		}
 		if !g.Gated() {
 			out = append(out, name+": no readiness gate; a deploy that cannot serve reads pass")
 		} else if g.Start != 0 && g.Start < g.Need() && hasKey(settings(want, file), "Service", "TimeoutStartSec") {

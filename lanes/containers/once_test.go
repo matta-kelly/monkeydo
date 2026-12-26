@@ -99,7 +99,7 @@ func TestAUnitTheTickHasNoTimeForIsLeftForTheNextTickWithItsFilesAndTheTotalSays
 	}
 	ev := res.Events(engine.TickFacts{Node: "n", Start: time.Now(), End: time.Now()})
 	total := ev[len(ev)-1]
-	if total.Verdict != engine.Pass || total.FailedCheck != "" || !strings.HasPrefix(total.Reason, "2 changes left for the next tick") ||
+	if total.Event != "operation" || total.Verdict != engine.Pass || total.FailedCheck != "" || !strings.HasPrefix(total.Reason, "2 changes left for the next tick") ||
 		!strings.Contains(total.Reason, "b.container") || !strings.Contains(total.Reason, "c.container") {
 		t.Fatalf("the total: %+v", total)
 	}

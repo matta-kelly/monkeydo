@@ -19,14 +19,14 @@ const testSHA = "0123456789abcdef0123456789abcdef01234567"
 type releaseChange struct {
 	fakeChange
 	app, version string
-	new          bool // a release put in place, not a Quadlet file that runs it
+	new          bool // the change is the deploy of that version
 }
 
 func (c *releaseChange) App() (AppRef, bool) {
 	return AppRef{App: c.app, Version: c.version, New: c.new}, true
 }
 
-// releaseLane's changes belong to the app release app; new says they put it in place.
+// releaseLane's changes belong to the app release app; new says they deploy it.
 type releaseLane struct {
 	fakeLane
 	app string
@@ -96,11 +96,11 @@ func TestATickThatHeldIsAPassWithNoFailureFields(t *testing.T) {
 	}
 }
 
-func TestAContainerThatFailsAfterItsReleaseHeldMakesTheAppsOneLineAFail(t *testing.T) {
+func TestADeployWhoseUnitFailsIsOneFailLineAfterItsReleaseWasFetched(t *testing.T) {
 	evs := eventsOf(t,
-		&releaseLane{fakeLane: fakeLane{name: "releases", changes: []*fakeChange{{thing: "shop", owned: true}}}, app: "shop", new: true},
+		&releaseLane{fakeLane: fakeLane{name: "releases", changes: []*fakeChange{{thing: "shop", owned: true}}}, app: "shop"},
 		&releaseLane{fakeLane: fakeLane{name: "containers", changes: []*fakeChange{
-			{thing: "/etc/containers/systemd/shop.container", owned: true, healthyErr: errors.New("shop.service is not active")}}}, app: "shop"})
+			{thing: "/etc/containers/systemd/shop.container", owned: true, healthyErr: errors.New("shop.service is not active")}}}, app: "shop", new: true})
 	if len(evs) != 2 {
 		t.Fatalf("one line for the app and one for the tick: %+v", evs)
 	}
@@ -126,5 +126,14 @@ func TestAContainerThatHeldOnAnUnchangedReleaseIsNoAppLine(t *testing.T) {
 	evs := eventsOf(t, &releaseLane{fakeLane: fakeLane{name: "containers", changes: []*fakeChange{{thing: "/etc/containers/systemd/shop.container", owned: true}}}, app: "shop"})
 	if len(evs) != 1 || evs[0].Step != "total" {
 		t.Fatalf("events: %+v", evs)
+	}
+}
+
+func TestATickThatFailedSaysWhatItLeftToo(t *testing.T) {
+	res := Result{Lanes: []string{"containers"}, Failed: map[string][]Failure{"containers": {{Thing: "a", Step: "healthy", Reason: "a is not active"}}},
+		Left: []Left{{Lane: "containers", Thing: "b"}, {Lane: "containers", Thing: "c"}}}
+	total := res.Total(TickFacts{Node: "n", Commit: testSHA, Start: time.Now(), End: time.Now(), LogRef: "n:/x"})
+	if total.Event != "deployed" || total.Verdict != Fail || !strings.Contains(total.Reason, "2 changes left for the next tick") {
+		t.Fatalf("total: %+v", total)
 	}
 }

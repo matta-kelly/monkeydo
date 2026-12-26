@@ -176,7 +176,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	n := node.Real{Root: *root}
 	// the tick's time for restarts: what dazoo-sync.service gives it, less what the rest of the tick needs
 	budget := containers.TickBudget(src, began)
-	known := map[string]engine.Lane{"files": files.Lane{Node: n, Window: units.Default}, "packages": packages.Lane{Node: n}, "releases": releases.Lane{Node: n},
+	known := map[string]engine.Lane{"files": files.Lane{Node: n, Window: units.Default}, "packages": packages.Lane{Node: n}, "releases": releases.Lane{Node: n, Apps: containers.AppReleases(src)},
 		"accounts": accounts.Lane{Node: n}, "units": unitlane.Lane{Node: n, Window: units.Default},
 		"secrets": secrets.Lane{Node: n, Window: units.Default}, "containers": containers.Lane{Node: n, Window: units.Default, Warn: tickLog, RefuseUngated: refuseUngated, Budget: budget}}
 	names := strings.Split(*laneList, ",")
@@ -220,23 +220,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	start := time.Now()
-	res := engine.Run(context.Background(), src, lanes, rec, tickLog)
+	// its deployed events, for Loki: each app's when its change ends, so a tick that is ended later has said it
+	commit, commitErr := checkoutCommit(*checkout) // a checkout that is no git repo (a test's) has none
+	said := openEvents(tickRun{root: *root, state: *state, node: nodeName(*nodeDir), commit: commit, commitErr: commitErr, start: time.Now(), output: &output}, stderr)
+	defer said.close()
+	res := engine.Run(context.Background(), src, lanes, rec, tickLog, said.app)
 	end := time.Now()
 	if err := rec.Save(); err != nil {
 		fmt.Fprintf(stderr, "monkeydo: the record: %v\n", err)
 		return 2
 	}
 	// the tick's status, beside the record: what a reader learns why a thing is not on the node from
-	commit, commitErr := checkoutCommit(*checkout) // a checkout that is no git repo (a test's) has none
 	if err := engine.SaveTick(filepath.Join(*state, "tick.json"), res.Tick(end, version, shortRev(commit))); err != nil {
 		fmt.Fprintf(stderr, "monkeydo: the tick's status: %v\n", err)
 		return 2
 	}
 	// the units it keeps and what systemd says of them, for the alert on a unit that is not running
 	writeExpected(context.Background(), n, src, rec, *root, *textfile, stderr)
-	// and its deployed events, for Loki
-	publish(res, tickRun{root: *root, state: *state, node: nodeName(*nodeDir), commit: commit, commitErr: commitErr, start: start, end: end, output: &output}, stderr)
+	said.total(res, end)
 	if !res.OK() {
 		return 1
 	}
