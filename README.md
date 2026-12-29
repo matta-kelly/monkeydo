@@ -580,7 +580,7 @@ A commit to git changes what runs. A verb never does.
 
 | Command | Does |
 | --- | --- |
-| `just check` | `scripts/check.sh` in the workspace: the four steps below. crate's merge queue runs the same file |
+| `just check` | The four commands below, in the workspace. crate's merge queue runs the same four |
 | `just run just format` | gofmt, and shfmt for the shell scripts |
 | `just run just lint` | golangci-lint (`.golangci.yml`), and shellcheck for the shell scripts |
 | `just run just types` | The compiler and go vet |
@@ -618,7 +618,6 @@ A commit to git changes what runs. A verb never does.
 | `live/` | What runs now: `status`, `ps`, `logs`, `restart`, `rm` |
 | `expect/` | The units that should run, as metrics |
 | `internal/` | For tests only: the change_event contract check, a JSON Schema checker, and a helper that writes a releases folder |
-| `scripts/check.sh` | The check set: runs every step, and names the ones that failed |
 
 ## Status
 

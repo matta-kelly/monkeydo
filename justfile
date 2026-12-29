@@ -4,9 +4,12 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Run the check in the workspace: scripts/check.sh, which crate's merge queue runs too
+# Run the four commands below in the workspace, as crate runs them before a land. Each runs even when one before it failed.
 check: up
-    crate run scripts/check.sh
+    #!/usr/bin/env bash
+    failed=
+    for command in format lint types test; do crate run just "$command" || failed+=" $command"; done
+    [ -z "$failed" ] || { echo "check failed:$failed" >&2; exit 1; }
 
 # Run a command in the workspace, from the repo folder: `just run just lint`
 run +command: up
@@ -20,11 +23,11 @@ up:
 down:
     @crate down
 
-# The four steps, by the names every repo has. Each runs in the dev image, where the tools are: from the repo folder on
+# The four commands, by the names every repo has. Each runs in the dev image, where the tools are: from the repo folder on
 # the host, `just run just lint`. A step only reads: it reports, and changes no file that git tracks.
 
 # Is it written our way? gofmt for Go, shfmt for shell. Both run, so one run shows every finding.
-# The fix: `just run gofmt -w .` and `just run shfmt -i 2 -ci -w scripts`
+# The fix: `just run gofmt -w .` and `just run shfmt -i 2 -ci -w .`
 format:
     #!/usr/bin/env bash
     set -uo pipefail
@@ -35,7 +38,7 @@ format:
       echo "$diff"
       failed=1
     fi
-    shfmt -i 2 -ci -d scripts || failed=1
+    shfmt -i 2 -ci -d . || failed=1
     exit "$failed"
 
 # Does it follow our rules? golangci-lint (.golangci.yml) for Go, shellcheck for shell. Both run.
@@ -45,7 +48,7 @@ lint:
     set -uo pipefail
     failed=0
     golangci-lint run ./... || failed=1
-    shellcheck scripts/*.sh || failed=1
+    shfmt -f . | xargs -r shellcheck || failed=1
     exit "$failed"
 
 # Do the parts fit? The compiler, then go vet, which reads the tests too. It keeps no binary. The fix is by hand.

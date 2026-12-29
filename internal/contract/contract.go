@@ -19,7 +19,7 @@ func Check(t testing.TB, line []byte) {
 	t.Helper()
 	path := os.Getenv(Env)
 	if path == "" {
-		t.Fatalf("%s is not set, so the change_event contract is not there to check against: run the tests under crate (crate run scripts/check.sh), which gives every check the schema", Env)
+		t.Fatalf("%s is not set, so the change_event contract is not there to check against: run the tests under crate (crate run just test), which gives every check the schema", Env)
 	}
 	contract, err := os.ReadFile(path)
 	if err != nil {
