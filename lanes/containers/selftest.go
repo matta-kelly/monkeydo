@@ -44,19 +44,20 @@ type Case struct {
 
 // Cases of the self-test, by name.
 const (
-	CaseGatePasses       = "gate-passes"
-	CaseGateFails        = "gate-fails-rolls-back"
-	CaseUngatedWarns     = "ungated-reads-pass-with-warning"
-	CaseGateRecovers     = "gate-recovers"
-	CaseProbeFails       = "probe-fails-after-ready-keeps-the-app"
-	CaseCrashRestarts    = "crash-after-ready-comes-back-by-systemd"
-	CaseAlwaysKills      = "restart-always-kills-the-app"
-	CaseUngatedNever     = "ungated-never-pod-comes-back-by-systemd"
-	CaseSlowStartDropIn  = "slow-start-gets-timeout-drop-in"
-	CaseCleanup          = "cleanup"
-	CaseSetup            = "setup"
-	selfTestWindow       = 2 * time.Second
-	selfTestStartDropIn  = 256 // the start a probe of 100s + 3 x (2s + 40s) needs, and 30s more
+	CaseGatePasses      = "gate-passes"
+	CaseGateFails       = "gate-fails-rolls-back"
+	CaseUngatedRefused  = "ungated-is-refused"
+	CaseGateRecovers    = "gate-recovers"
+	CaseProbeFails      = "probe-fails-after-ready-keeps-the-app"
+	CaseCrashRestarts   = "crash-after-ready-comes-back-by-systemd"
+	CaseAlwaysKills     = "restart-always-kills-the-app"
+	CaseSlowStartDropIn = "slow-start-gets-timeout-drop-in"
+	CaseCleanup         = "cleanup"
+	CaseSetup           = "setup"
+	selfTestWindow      = 2 * time.Second
+	// the start a probe of 100s + 3 x (2s + 20s) needs, and 30s more: past systemd's 90s, and a probe that fits the
+	// tick's 210s, so the lane does not refuse it
+	selfTestStartDropIn  = 196
 	selfTestSlowAppReady = 95
 )
 
@@ -122,22 +123,6 @@ spec:
 `, name, policy, image)
 }
 
-// selfTestPlainPod is a Pod with no probe and no annotation, so no gate, that stays up: restartPolicy Never leaves its
-// restarts to systemd.
-func selfTestPlainPod(name, image string) string {
-	return fmt.Sprintf(`apiVersion: v1
-kind: Pod
-metadata:
-  name: %s
-spec:
-  restartPolicy: Never
-  containers:
-    - name: app
-      image: %s
-      command: ["sh", "-c", "echo app is up >&2; sleep 600"]
-`, name, image)
-}
-
 // selfTestSlowPod is a Pod whose app is ready at 95s, past systemd's start timeout of 90s, with a start period of 100s.
 func selfTestSlowPod(name, image string) string {
 	return fmt.Sprintf(`apiVersion: v1
@@ -156,7 +141,7 @@ spec:
         exec: { command: ["test", "-f", "/ready"] }
         initialDelaySeconds: 100
         periodSeconds: 2
-        timeoutSeconds: 40
+        timeoutSeconds: 20
 `, name, image, selfTestSlowAppReady)
 }
 
@@ -255,11 +240,16 @@ func SelfTest(ctx context.Context, c SelfTestConfig) ([]Case, error) {
 		}
 		return nil
 	})
-	run(CaseUngatedWarns, func() error {
+	// a pod with no gate would read pass while it cannot serve: the lane refuses it, and the app that runs stays as it is
+	run(CaseUngatedRefused, func() error {
 		t.release(app, selfTestPod(app, t.image, "v3 has no gate", false, false))
 		res := t.tick(app)
-		if !res.OK() || !t.active(unit) || !strings.Contains(t.said.String(), app+": no readiness gate; a deploy that cannot serve reads pass") {
-			return fmt.Errorf("a pod with no annotation: ok %v, active %v, the warning said %v", res.OK(), t.active(unit), strings.Contains(t.said.String(), "no readiness gate"))
+		f := res.Failed["containers@"+t.acct.Name]
+		switch {
+		case len(f) != 1 || f[0].Step != "plan" || !strings.Contains(f[0].Reason, app+": no readiness gate; a deploy that cannot serve reads pass"):
+			return fmt.Errorf("a pod with no annotation was not refused at the plan: %+v", f)
+		case good == "" || t.onNode(app+".yaml") != good || !t.active(unit):
+			return fmt.Errorf("the refusal changed the node: the YAML is the old one %v, the unit is active %v", t.onNode(app+".yaml") == good, t.active(unit))
 		}
 		return nil
 	})
@@ -323,38 +313,20 @@ func SelfTest(ctx context.Context, c SelfTestConfig) ([]Case, error) {
 	})
 	t.remove(crash)
 
-	// a pod with no gate and restartPolicy Never: Podman restarts nothing of it, so the lane gives its unit the restarts
-	plain := app + "plain"
-	t.deploy(plain, "")
-	run(CaseUngatedNever, func() error {
-		t.release(plain, selfTestPlainPod(plain, t.image))
-		if res := t.tick(plain); !res.OK() || !t.active(plain+".service") {
-			return fmt.Errorf("the pod did not start: %v", res.Failed)
-		}
-		ctr := plain + "-app"
-		t.podman("kill", ctr)
-		if !t.waitFor(2*time.Minute, func() bool {
-			state, _ := t.podman("inspect", ctr, "--format", "{{.State.Status}}")
-			return t.active(plain+".service") && strings.TrimSpace(state) == "running" && t.show(plain+".service", "NRestarts") != "0"
-		}) {
-			return fmt.Errorf("the pod did not come back: unit active %v, restarts %s, result %s", t.active(plain+".service"), t.show(plain+".service", "NRestarts"), t.show(plain+".service", "Result"))
-		}
-		return nil
-	})
-	t.remove(plain)
-
-	// what the gate replaces: with restartPolicy Always, Podman restarts the container whose probe fails, and the pod
-	// goes down with it. git says Restart=no, so the lane sets no restarts of its own and the unit is as an app's was
+	// what the gate replaces, and why the lane refuses it: with restartPolicy Always, Podman restarts the container whose
+	// probe fails, and the pod goes down with it. The lane refuses the pod, so the case plays it with the gaps let
+	// through. git says Restart=no, so the lane sets no restarts of its own and the unit is as an app's was
 	always := app + "always"
 	t.deploy(always, "[Service]\nRestart=no\n")
 	run(CaseAlwaysKills, func() error {
 		t.release(always, selfTestWorkPod(always, t.image, "Always"))
-		res := t.tick(always)
+		if f := t.tick(always).Failed["containers@"+t.acct.Name]; len(f) != 1 || f[0].Step != "plan" ||
+			!strings.Contains(f[0].Reason, "podman restarts a container whose probe fails, so a slow spell kills the app") {
+			return fmt.Errorf("the lane did not refuse restartPolicy Always and say why: %+v", f)
+		}
+		res := t.tickAllowingGaps()
 		if !res.OK() || !t.active(always+".service") {
 			return fmt.Errorf("the pod did not start: %v", res.Failed)
-		}
-		if !strings.Contains(t.said.String(), "podman restarts a container whose probe fails, so a slow spell kills the app") {
-			return fmt.Errorf("the lane did not say why restartPolicy Always is a risk: %q", t.said.String())
 		}
 		t.podman("exec", always+"-app", "touch", "/bad")
 		if !t.waitFor(2*time.Minute, func() bool { return !t.active(always + ".service") }) {
@@ -373,7 +345,7 @@ func SelfTest(ctx context.Context, c SelfTestConfig) ([]Case, error) {
 		res := t.tick(slow)
 		took := time.Since(began)
 		drop := t.onNode(slow + ".kube.d/" + readinessDropIn)
-		// the probe takes 100s + 3 x (2s + 40s) to fail, and the start needs 30s more
+		// the probe takes 100s + 3 x (2s + 20s) to fail, and the start needs 30s more
 		if !res.OK() || !t.active(slow+".service") || !strings.Contains(drop, fmt.Sprintf("TimeoutStartSec=%d", selfTestStartDropIn)) || took < 90*time.Second {
 			return fmt.Errorf("a start past systemd's 90s did not hold: ok %v, active %v, took %s, drop-in %q, failed %v", res.OK(), t.active(slow+".service"), took.Round(time.Second), drop, res.Failed)
 		}
@@ -416,12 +388,17 @@ func (t *selfTest) release(app, yaml string) {
 }
 
 // tick is one run of the account's lane over the checkout, as a tick does it: what the lane says of the app is in said.
-func (t *selfTest) tick(app string) engine.Result {
+func (t *selfTest) tick(app string) engine.Result { return t.tickLane(false) }
+
+// tickAllowingGaps is a tick whose lane lets a pod with a gap through, which no tick does: to see what the pod would do.
+func (t *selfTest) tickAllowingGaps() engine.Result { return t.tickLane(true) }
+
+func (t *selfTest) tickLane(gapsAllowed bool) engine.Result {
 	if t.rec == nil {
 		t.rec, _ = engine.LoadRecord(filepath.Join(filepath.Dir(t.checkout), "record.json"))
 	}
 	t.said.Reset()
-	l := Lane{Node: t.n, Window: units.Window{For: selfTestWindow, Step: time.Second}, Account: t.acct.Name, Warn: &t.said}
+	l := Lane{Node: t.n, Window: units.Window{For: selfTestWindow, Step: time.Second}, Account: t.acct.Name, gapsAllowed: gapsAllowed}
 	return engine.Run(t.ctx, engine.Source{Checkout: t.checkout, Node: "mutable/n"}, []engine.Lane{l}, t.rec, &t.said)
 }
 

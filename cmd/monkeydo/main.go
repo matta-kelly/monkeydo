@@ -32,11 +32,6 @@ import (
 // version is set at build time: -ldflags "-X main.version=0.1.0".
 var version = "dev"
 
-// refuseUngated is the one setting that turns the lane's warnings into refusals: a .kube with no readiness gate (a
-// livenessProbe and io.containers.sdnotify: healthy), and one with UserNS=auto that mounts a volume with no :U. Off,
-// the lane says each one every tick and goes on. On, the scope changes nothing until git has every gate.
-const refuseUngated = false
-
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -127,7 +122,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			if serr != nil {
 				break // no scope renders on a node the commit could not make
 			}
-			lane := containers.Lane{Node: made, Account: a, RefuseUngated: refuseUngated}
+			lane := containers.Lane{Node: made, Account: a}
 			// what the lane would install, apps included: its refusal is the scope's, and its units are the ones it
 			// writes
 			quads, err := lane.Install(context.Background(), src)
@@ -148,15 +143,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 				quads, _ = containers.Render(src, "")
 			}
 			if err == nil {
-				// the same lines a tick says: a warning, or the refusal when the setting is on
+				// the lines a tick refuses the scope for, one a line, so a change that adds one does not land
 				var lines []string
-				if lines, err = lane.Gaps(context.Background(), src); err == nil {
+				if lines, err = lane.Gaps(context.Background(), src); err == nil && len(lines) > 0 {
 					for _, line := range lines {
-						fmt.Fprintf(stdout, "monkeydo: check %s: %s: warning: %s\n", *nodeDir, lane.Name(), line)
+						fmt.Fprintf(stdout, "monkeydo: check %s: %s: gap: %s\n", *nodeDir, lane.Name(), line)
 					}
-					if refuseUngated && len(lines) > 0 {
-						err = fmt.Errorf("refused, since a deploy that cannot serve reads pass: %d lines above", len(lines))
-					}
+					err = fmt.Errorf("%s: %d lines above", containers.Refused, len(lines))
 				}
 			}
 			report(lane.Name(), containers.Units(quads), err)
@@ -169,7 +162,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	// what the engine says, and what the lanes warn of, is shown and kept: a failed tick's output is the file its events
+	// what the engine says, and what the lanes say, is shown and kept: a failed tick's output is the file its events
 	// point to
 	var output bytes.Buffer
 	tickLog := io.MultiWriter(stdout, &output)
@@ -178,7 +171,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	budget := containers.TickBudget(src, began)
 	known := map[string]engine.Lane{"files": files.Lane{Node: n, Window: units.Default}, "packages": packages.Lane{Node: n}, "releases": releases.Lane{Node: n, Apps: containers.AppReleases(src)},
 		"accounts": accounts.Lane{Node: n}, "units": unitlane.Lane{Node: n, Window: units.Default},
-		"secrets": secrets.Lane{Node: n, Window: units.Default}, "containers": containers.Lane{Node: n, Window: units.Default, Warn: tickLog, RefuseUngated: refuseUngated, Budget: budget}}
+		"secrets": secrets.Lane{Node: n, Window: units.Default}, "containers": containers.Lane{Node: n, Window: units.Default, Budget: budget}}
 	names := strings.Split(*laneList, ",")
 	for i, name := range names {
 		names[i] = strings.TrimSpace(name)
@@ -216,7 +209,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			// then each account's Quadlets, each its own lane: an account with a folder in git, and one whose folder
 			// left git while the record holds what its lane made
 			for _, a := range containers.Scopes(src, rec.Lanes()) {
-				lanes = append(lanes, containers.Lane{Node: n, Window: units.Default, Account: a, Warn: tickLog, RefuseUngated: refuseUngated, Budget: budget})
+				lanes = append(lanes, containers.Lane{Node: n, Window: units.Default, Account: a, Budget: budget})
 			}
 		}
 	}

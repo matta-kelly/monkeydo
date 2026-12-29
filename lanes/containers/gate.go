@@ -387,7 +387,7 @@ func systemdTime(v string) (time.Duration, error) {
 func secs(d time.Duration) string { return fmt.Sprintf("%ds", int(d.Round(time.Second)/time.Second)) }
 
 // timeouts gives each .kube the start and the restarts it needs, in a drop-in of the lane's own. The gate holds
-// a start, and never acts on a running app: the pod's restartPolicy is Never (gaps says when it is not), so the health
+// a start, and never acts on a running app: the pod's restartPolicy is Never (gaps refuses a pod where it is not), so the health
 // check only marks the container, and systemd owns the restarts. So the drop-in sets, for each key git does not set:
 //
 //   - TimeoutStartSec: the time the probe takes to fail, and the margin. With restartPolicy Never nothing but this ends
@@ -400,7 +400,7 @@ func secs(d time.Duration) string { return fmt.Sprintf("%ds", int(d.Round(time.S
 //     neither (Always or OnFailure, with no gate) keeps Podman's own restart. If git sets Restart itself, the restarts are
 //     git's whole, and the lane sets none of these.
 //
-// A TimeoutStartSec of git's is left as it is (gaps says when it is shorter than the probe needs). It adds the drop-in
+// A TimeoutStartSec of git's is left as it is (gaps refuses one shorter than the probe needs). It adds the drop-in
 // to want.
 func timeouts(want map[string][]byte, owners map[string]engine.AppRef) error {
 	for _, file := range kubes(want) {
@@ -463,7 +463,7 @@ func kubes(want map[string][]byte) []string {
 	return out
 }
 
-// label is what a warning calls a .kube: its app, or its file without the extension.
+// label is what a refusal calls a .kube: its app, or its file without the extension.
 func label(owners map[string]engine.AppRef, file string) string {
 	if ref, ok := owners[file]; ok {
 		return ref.App

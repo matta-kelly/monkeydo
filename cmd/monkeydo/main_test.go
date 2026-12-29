@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/matta-kelly/monkeydo/internal/releasetest"
+	"github.com/matta-kelly/monkeydo/lanes/containers"
 	"os"
 	"path/filepath"
 	"strings"
@@ -241,13 +242,18 @@ func (c *checkable) blob(data []byte) string {
 
 // release fetches an app's release with one run file, as a tarball at a URL, and pins it in git, as its repo's CI and
 // Renovate leave it.
-func (c *checkable) release(app, file, content string) {
+func (c *checkable) release(app, file, content string) { c.releaseOf(app, file, content) }
+
+// releaseOf is release with several files: a name, then its content, for each.
+func (c *checkable) releaseOf(app string, files ...string) {
 	c.t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	_ = tw.WriteHeader(&tar.Header{Name: file, Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg})
-	_, _ = tw.Write([]byte(content))
+	for i := 0; i+1 < len(files); i += 2 {
+		_ = tw.WriteHeader(&tar.Header{Name: files[i], Mode: 0o644, Size: int64(len(files[i+1])), Typeflag: tar.TypeReg})
+		_, _ = tw.Write([]byte(files[i+1]))
+	}
 	_ = tw.Close()
 	_ = gz.Close()
 	c.git("releases", fmt.Sprintf("%s sha-1 https://example.test/%s.tar.gz %s\n", app, app, c.blob(buf.Bytes())))
@@ -270,6 +276,43 @@ func (c *checkable) onNode(account string) {
 
 // check runs `monkeydo check`, and gives its exit code and what it said.
 func (c *checkable) check() (int, string) { return call(append([]string{"check"}, c.args...)...) }
+
+// shopPod is a pod for shop.kube to play: gated, it has the annotation, a probe and restartPolicy Never.
+func shopPod(gated bool) string {
+	pod := "apiVersion: v1\nkind: Pod\nmetadata:\n  name: shop\n"
+	if gated {
+		pod += "  annotations:\n    io.containers.sdnotify: healthy\nspec:\n  restartPolicy: Never\n  containers:\n" +
+			"    - name: shop\n      image: shop:1\n      livenessProbe:\n        httpGet: { path: /, port: 8080 }\n"
+		return pod
+	}
+	return pod + "spec:\n  containers:\n    - name: shop\n      image: shop:1\n"
+}
+
+func TestCheckRefusesAPodTheGateDoesNotHoldAndSaysEachGap(t *testing.T) {
+	c := newCheckable(t)
+	c.git("apps/shop/shop.kube.d/node.conf", "[Kube]\nUserNS=auto\n")
+	c.releaseOf("shop", "shop.kube", "[Kube]\nYaml=shop.yaml\n", "shop.yaml", shopPod(false))
+
+	code, out := c.check()
+
+	if code != 1 {
+		t.Fatalf("exit %d; a pod with no gate passed:\n%s", code, out)
+	}
+	for _, want := range []string{
+		"monkeydo: check mutable/n: containers: gap: shop: no readiness gate; a deploy that cannot serve reads pass\n",
+		"monkeydo: check mutable/n: containers: " + containers.Refused + ": 1 lines above\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("want %q:\n%s", want, out)
+		}
+	}
+
+	// the same pod, gated, passes and says nothing of a gap
+	c.releaseOf("shop", "shop.kube", "[Kube]\nYaml=shop.yaml\n", "shop.yaml", shopPod(true))
+	if code, out := c.check(); code != 0 || strings.Contains(out, "gap:") {
+		t.Fatalf("a gated pod: exit %d:\n%s", code, out)
+	}
+}
 
 func TestCheckPassesAnAccountThatRunsOnlyApps(t *testing.T) {
 	c := newCheckable(t)

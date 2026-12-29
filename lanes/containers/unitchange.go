@@ -27,7 +27,7 @@ import (
 // Budget is the time a tick has for the units it restarts, shared by all the containers lanes of the node (the system's
 // and each account's). A unit whose start may take longer than what is left is not started: it is left, files and all, for
 // the next tick, which says so in its total. The first unit of a tick always runs: a unit that alone needs more than the
-// tick has is the probe rule's to warn of, and never deploying it would be worse.
+// tick has is the probe rule's to refuse, and never deploying it would be worse.
 type Budget struct {
 	// Deadline is when the tick must have done its restarts: the start of the tick and its limit, less what the rest of the
 	// tick needs. The zero time is no limit.

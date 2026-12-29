@@ -25,7 +25,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -62,12 +61,11 @@ type Lane struct {
 	Account string   // "" is the system
 	Target  string   // the system's folder; default /etc/containers/systemd
 	Quadlet []string // the generator, first found on the node; default Podman's two places
-	// Warn is where the lane says each .kube whose deploy the gate does not hold (gaps), one line each tick; nil says nothing
-	Warn io.Writer
 	// Budget is the tick's time for restarts, shared by the containers lanes of the node; nil is no limit
 	Budget *Budget
-	// RefuseUngated makes each of those lines a refusal: the scope changes nothing until git has every gate
-	RefuseUngated bool
+	// gapsAllowed lets a .kube whose deploy the gate does not hold (gaps) through. It is the self-test's alone, which
+	// plays such a pod to prove what the gate replaces. Every other lane refuses the scope (Plan)
+	gapsAllowed bool
 }
 
 // Name is "containers" for the system, "containers@<account>" for an account.
@@ -277,7 +275,10 @@ func (l Lane) install(ctx context.Context, src engine.Source) (map[string][]byte
 	return want, sc, owners, nil
 }
 
-// Gaps are the lines of what the render lacks of the readiness gate and of :U (see gaps), as a tick says them.
+// Refused begins the error of a scope with a gap: what a tick says in its reason, and `monkeydo check` after its lines.
+const Refused = "refused, since a deploy that cannot serve reads pass"
+
+// Gaps are the lines of what the render lacks of the readiness gate and of :U (see gaps). Any one refuses the scope.
 func (l Lane) Gaps(ctx context.Context, src engine.Source) ([]string, error) {
 	want, _, owners, err := l.install(ctx, src)
 	if err != nil || want == nil {
@@ -331,13 +332,10 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	if err != nil {
 		return nil, nil, err
 	}
-	if l.RefuseUngated && len(lines) > 0 {
-		return nil, nil, fmt.Errorf("refused, since a deploy that cannot serve reads pass: %s", strings.Join(lines, "; "))
-	}
-	for _, line := range lines {
-		if l.Warn != nil {
-			fmt.Fprintf(l.Warn, "monkeydo: %s: warning: %s\n", l.Name(), line)
-		}
+	// a gap refuses the whole scope, which changes nothing until git has every gate: a deploy the gate does not hold
+	// reads pass when its app cannot serve
+	if len(lines) > 0 && !l.gapsAllowed {
+		return nil, nil, fmt.Errorf("%s: %s", Refused, strings.Join(lines, "; "))
 	}
 
 	have, err := sc.list(ctx)

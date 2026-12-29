@@ -246,7 +246,7 @@ Every app is a `.kube` pod.
 
 If the app never becomes ready, the restart fails. The lane rolls the change back (its files, then a restart on them),
 and the deploy is `fail`, with the reason in the event. A pod with no probe, or with no annotation, is READY as soon as
-it starts, so a deploy that cannot serve reads `pass`.
+it starts, so a deploy that cannot serve would read `pass`. The lane refuses such a pod ([below](#the-gates-refusals)).
 
 ### Readiness, not liveness
 
@@ -292,7 +292,7 @@ spec:
 - **A probe that never passes.** The start fails at the unit's `TimeoutStartSec`, since with `Never` nothing else ends
   it (measured: a start with a 40-second timeout ended at about 50 seconds, the stop included). With `Always` or
   `OnFailure` the start ends sooner, because Podman restarts the unhealthy container and the unit fails when its
-  container stops before READY. But that is the risk above, and the lane warns of it.
+  container stops before READY. But that is the risk above, and the lane refuses it.
 - **The reason.** For a gated unit that did not start: `<unit> did not become ready: its readiness probe did not pass
   within <time>`. For a start that fails for another reason (for example, an image that does not pull): `<unit> failed
   to start (<what systemd said>)`. Both add the app's last lines from the unit's journal since the restart:
@@ -339,11 +339,12 @@ comes after it.
 | `TimeoutStartSec` = the probe's fail time + 30s | the start includes the image pull and the pod's creation. With `Never`, nothing else ends a start whose probe never passes | every gated pod |
 | `Restart=always`, `RestartSec=5`, `StartLimitBurst=5`, `StartLimitIntervalSec=600` | a pod that stops comes back. One that cannot stay up ends failed after 5 starts in 10 minutes, where the failed-unit alert sees it | every `Never` pod, gated or not (Podman restarts nothing of it), and every gated pod of any policy (its unit ends inactive when Podman takes the container down) |
 
-- a pod with `Always` or `OnFailure` and no gate keeps Podman's own restart, and gets none of these
+- a pod with `Always` or `OnFailure` and no gate keeps Podman's own restart, and gets none of these. The lane refuses
+  both, so only the self-test plays one
 - for each key git sets, git's value stands and the lane writes only the rest. If git sets `Restart=`, all the restarts
   are git's
-- git's `TimeoutStartSec=` stands, whatever it is. If it is shorter than the pod needs, the tick warns, by app, with
-  both times. `infinity` gets what the probe needs
+- git's `TimeoutStartSec=` stands, whatever it is. If it is shorter than the pod needs, the lane refuses the scope, by
+  app, with both times. `infinity` gets what the probe needs
 - the restart command (and the `restart` verb) gets the unit's start timeout plus 45 seconds, in place of the node's 60.
   So a start that ends at its timeout can be stopped, and the unit's verdict comes before any limit of monkeydo's
 - the 10-second settle window starts after the restart returns, when the pod is already healthy, so it needs no change
@@ -356,10 +357,11 @@ drift. A checkout without that file is held to 300 seconds.
 
 **The probe must fit.** A gated pod's probe must fail within the limit less 90 seconds: 30 for the start's own margin,
 and 60 for the rest of the tick (the git fetch, up to 15 seconds, the other lanes, and each change's 10-second settle
-window). Today that is 210 seconds. For a probe that takes longer, the tick warns:
+window). Today that is 210 seconds, and a probe that fails in exactly 210 fits. For a probe that takes longer, the lane
+refuses the scope with this line:
 
 ```
-monkeydo: containers: warning: <app>: its probe takes <fail> to fail (initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds)), longer than the tick can wait, <limit less headroom> (dazoo-sync.service TimeoutStartSec=<limit>, less 90s); a deploy that cannot serve ends the tick, not the probe
+<app>: its probe takes <fail> to fail (initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds)), longer than the tick can wait, <limit less headroom> (dazoo-sync.service TimeoutStartSec=<limit>, less 90s); a deploy that cannot serve ends the tick, not the probe
 ```
 
 The drop-in's longer start does not help here: it keeps the unit's verdict ahead of the unit's own timeout, but the
@@ -377,19 +379,20 @@ monkeydo: containers: /etc/containers/systemd/board.kube: left for the next tick
 
 - this is not a failure. The total line is a pass of `event` "operation" whose `reason` says what it left (`2 changes left for the next tick,
   for want of time (the tick's limit): a.kube, b.kube`), and `tick.json` lists them in `left`
-- the first unit of a tick always runs. A unit that alone needs more than the tick has is the probe warning's job, and
-  never deploying it would be worse
+- the first unit of a tick always runs. A unit that alone needs more than the tick has is the probe rule's to refuse,
+  and never deploying it would be worse
 
 **One slow start holds the node.** The lanes run one after the other, under one lock. A start that takes its probe's
 whole time (hearsay-bay's is 1930 seconds, 32 minutes) keeps the later lanes waiting, and the node's next tick says
 `another tick is running`. Other nodes do not wait. Only a pod that cannot serve takes that long: a pod that serves is
 READY at its first passing check. The node's tick timer must allow the longest start of any app the node runs.
 
-### The gate's warnings
+### The gate's refusals
 
-Each tick says, in its log, what the gate lacks for every `.kube` the lane renders. One line for each problem:
+A deploy the gate does not hold reads `pass` when its app cannot serve. So the lane checks every `.kube` it renders,
+and each problem is a line:
 
-| Warning | When |
+| Line | When |
 | --- | --- |
 | `<app>: no readiness gate; a deploy that cannot serve reads pass` | some container has no `livenessProbe`, or the pod has no `io.containers.sdnotify: healthy` |
 | `<app>: volume <name> at <path> has no :U; a new uid range loses write access` | the pod runs under `UserNS=auto` (in its file or a drop-in) and mounts a `persistentVolumeClaim` whose `mountPath` has no `:U`. Podman gives a volume to a new uid range only while it is empty, so the next range cannot write the data |
@@ -398,11 +401,14 @@ Each tick says, in its log, what the gate lacks for every `.kube` the lane rende
 | (probe fail time) | a gated pod's probe takes longer to fail than the tick can wait ([above](#the-tick-limit)) |
 | (probe fail time, together) | the gated pods of one app, which start in one change, together take longer to fail than the tick can wait |
 
-Each line starts with `monkeydo: containers: warning: `. `monkeydo check` prints the same lines.
+One line refuses the whole scope (the system's, or the account's): the lane fails at its `plan` step and changes
+nothing, so the apps that run stay as they are until git has every gate. The reason is
+`refused, since a deploy that cannot serve reads pass: ` and the lines, joined by `; `. It is in the tick's log,
+`tick.json` and the total's `change_event`.
 
-The constant `refuseUngated` in `cmd/monkeydo/main.go` (off today) turns every warning into a refusal. With it on, a
-scope changes nothing until git has every gate, every `Never`, every `:U`, every start timeout and every probe that fits
-the tick.
+`monkeydo check` prints each line as `monkeydo: check <node>: <scope>: gap: <line>` and fails, so dazoo's check
+(`checks/monkeydo`, run by the monkeydo the node's pin names) refuses a change that would make one. A new monkeydo with a
+stricter rule is refused there too, at its pin, before it reaches the node.
 
 ### Podman does not document the annotation
 
@@ -486,12 +492,11 @@ cases each night: `monkeydo selftest`, from dazoo's `monkeydo-selftest.timer` (0
 | --- | --- | --- |
 | `gate-passes` | annotation, `Never`, a probe that passes | the restart returns healthy, the change holds |
 | `gate-fails-rolls-back` | a probe that never passes | the start ends at `TimeoutStartSec`, the change fails at the healthy step with the probe and the app's line in the reason, the YAML is put back, the deploy is a fail |
-| `ungated-reads-pass-with-warning` | no annotation, a failing probe | pass, with the warning |
+| `ungated-is-refused` | no annotation, a failing probe | refused at the plan step with the line, the app that runs stays as it is |
 | `gate-recovers` | a passing probe again | the change holds |
 | `probe-fails-after-ready-keeps-the-app` | after READY the probe fails far past `failureThreshold`, then times out (exit 125, `ExitCode -1`) | the app runs, the unit stays active with no restart, the container is `unhealthy` |
 | `crash-after-ready-comes-back-by-systemd` | the container is killed after READY | the pod comes back healthy through `Restart=always`, within the start limit |
-| `ungated-never-pod-comes-back-by-systemd` | no probe, no annotation, `Never`, the container is killed | the unit comes back through the lane's restarts |
-| `restart-always-kills-the-app` | what the gate replaces: `Always`, git's `Restart=no`, a probe that fails after READY | Podman restarts the container, the pod goes down, the unit ends inactive. If a new Podman stops doing this, the case fails: look at the design again |
+| `restart-always-kills-the-app` | what the gate replaces: `Always`, git's `Restart=no`, a probe that fails after READY | the lane refuses the pod and says why. Played with the gaps let through (the self-test's lane alone can): Podman restarts the container, the pod goes down, the unit ends inactive. If a new Podman stops doing this, the case fails: look at the design again |
 | `slow-start-gets-timeout-drop-in` | an app ready at 95 seconds, past systemd's 90 | it gets its `TimeoutStartSec` drop-in and holds |
 | `cleanup` | | nothing of the test is left in the account |
 | `setup` | | the self-test could not begin (the account has other Quadlets, the image does not pull) |

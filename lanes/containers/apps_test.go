@@ -182,7 +182,7 @@ func TestCheckAppsWantsAPinAndUserNSAuto(t *testing.T) {
 const (
 	kubeFile = "[Kube]\nYaml=shop.yaml\nConfigMap=shop.prod.yaml\n"
 	kubeDrop = "[Kube]\nUserNS=auto\nNetwork=data.network\nPublishPort=3070:3070\n"
-	kubeYaml = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: shop\nspec:\n  containers:\n    - name: shop\n      image: ghcr.io/example/shop:2\n"
+	kubeYaml = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: shop\n  annotations:\n    io.containers.sdnotify: healthy\nspec:\n  restartPolicy: Never\n  containers:\n    - name: shop\n      image: ghcr.io/example/shop:2\n      livenessProbe:\n        httpGet: { path: /, port: 8080 }\n"
 	kubeVals = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shop\ndata:\n  A: \"1\"\n"
 )
 

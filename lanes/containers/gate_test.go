@@ -1,7 +1,6 @@
 package containers
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -254,36 +253,45 @@ func (w *world) tickWith(l Lane) engine.Result {
 	return engine.Run(context.Background(), engine.Source{Checkout: w.checkout, Node: "mutable/n"}, []engine.Lane{l}, w.rec, &w.log)
 }
 
-func TestATickSaysEachGapAndTheSettingMakesThemRefusals(t *testing.T) {
+func TestAGapRefusesTheScopeAndChangesNothing(t *testing.T) {
 	w := gatedWorld(t, boardYaml)
-	var said bytes.Buffer
-	res := w.tickWith(Lane{Warn: &said})
-	want := "monkeydo: containers: warning: shop: no readiness gate; a deploy that cannot serve reads pass\n" +
-		"monkeydo: containers: warning: shop: restartPolicy is Always, not Never: podman restarts a container whose probe fails, so a slow spell kills the app\n" +
-		"monkeydo: containers: warning: shop: volume board-data at /data has no :U; a new uid range loses write access\n"
-	if !res.OK() || said.String() != want {
-		t.Fatalf("ok %v, said %q", res.OK(), said.String())
+	res := w.tickWith(Lane{})
+	f := res.Failed["containers"]
+	if res.OK() || len(f) != 1 || f[0].Step != "plan" || f[0].Reason != Refused+": "+
+		"shop: no readiness gate; a deploy that cannot serve reads pass; "+
+		"shop: restartPolicy is Always, not Never: podman restarts a container whose probe fails, so a slow spell kills the app; "+
+		"shop: volume board-data at /data has no :U; a new uid range loses write access" {
+		t.Fatalf("ok %v, failed %+v", res.OK(), f)
 	}
-	if _, ok := w.onBox("shop.kube"); !ok {
-		t.Fatal("a warning kept the unit from the node")
+	// the whole scope waits: the app with the gap, and the unit beside it that has none to have
+	for _, file := range []string{"shop.kube", "web.container"} {
+		if _, ok := w.onBox(file); ok {
+			t.Fatalf("a refused scope put %s on the node", file)
+		}
+	}
+	if strings.Contains(w.log.String(), "warning") {
+		t.Fatalf("a refusal is no warning: %s", w.log.String())
 	}
 
-	// the setting on: the same lines refuse the scope, and it changes nothing
+	// the self-test's lane alone lets the gaps through, to play the pod
 	w2 := gatedWorld(t, boardYaml)
-	said.Reset()
-	res = w2.tickWith(Lane{Warn: &said, RefuseUngated: true})
-	if res.OK() || said.Len() != 0 || len(res.Failed["containers"]) != 1 || res.Failed["containers"][0].Step != "plan" ||
-		!strings.Contains(res.Failed["containers"][0].Reason, "shop: no readiness gate; a deploy that cannot serve reads pass; shop: restartPolicy is Always, not Never: podman restarts a container whose probe fails, so a slow spell kills the app; shop: volume board-data") {
-		t.Fatalf("refused: ok %v, failed %+v, said %q", res.OK(), res.Failed, said.String())
+	if res := w2.tickWith(Lane{gapsAllowed: true}); !res.OK() {
+		t.Fatalf("the gaps let through: failed %+v", res.Failed)
 	}
-	if _, ok := w2.onBox("web.container"); ok {
-		t.Fatal("a refused scope changed the node")
+	if _, ok := w2.onBox("shop.kube"); !ok {
+		t.Fatal("the gaps let through, and the unit is not on the node")
 	}
+}
 
-	// a gated pod with :U says nothing, with the setting on or off
-	w3 := gatedWorld(t, sysmanticYaml)
-	if res := w3.tickWith(Lane{Warn: &said, RefuseUngated: true}); !res.OK() || said.Len() != 0 {
-		t.Fatalf("a gated app: ok %v, said %q, failed %+v", res.OK(), said.String(), res.Failed)
+func TestAGatedKubeGoesThrough(t *testing.T) {
+	w := gatedWorld(t, sysmanticYaml)
+	if res := w.tickWith(Lane{}); !res.OK() {
+		t.Fatalf("a gated app: failed %+v (the log: %s)", res.Failed, w.log.String())
+	}
+	for _, file := range []string{"shop.kube", "web.container"} {
+		if _, ok := w.onBox(file); !ok {
+			t.Fatalf("a gated scope did not put %s on the node", file)
+		}
 	}
 }
 
@@ -339,11 +347,12 @@ func TestAStartThatTimedOutNamesTheStartTimeoutAndAFailureThatIsNotTheProbeSaysW
 }
 
 func TestAnUngatedKubeThatFailsToStartIsNoReadinessFailure(t *testing.T) {
+	// a tick refuses an ungated pod; the self-test plays one, with the gaps let through
 	w := gatedWorld(t, boardYaml)
-	w.tickWith(Lane{})
+	w.tickWith(Lane{gapsAllowed: true})
 	w.sd.restartErr = map[string]bool{"shop.service": true}
 	w.release("shop", "shop.yaml", strings.Replace(boardYaml, "board:3", "board:4", 1))
-	res := w.tickWith(Lane{})
+	res := w.tickWith(Lane{gapsAllowed: true})
 	if r := res.Failed["containers"][0].Reason; strings.Contains(r, "readiness") {
 		t.Fatalf("reason %q", r)
 	}

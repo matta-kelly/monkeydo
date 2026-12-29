@@ -44,8 +44,8 @@ What runs now, acted on: reversible, and each refused while a tick runs (not_fin
 
 The self-test of the readiness gate, as root (nightly, by a timer):
   monkeydo selftest [--account selftest] [--textfile PATH] [--state /var/lib/monkeydo]
-      runs the gate's cases (a pod whose probe passes holds, one that fails is rolled back and a fail, an ungated pod reads
-      pass with a warning, a slow start gets its start timeout) on this node's Podman, in throwaway pods of the account's
+      runs the gate's cases (a pod whose probe passes holds, one that fails is rolled back and a fail, an ungated pod is
+      refused, a slow start gets its start timeout) on this node's Podman, in throwaway pods of the account's
       rootless Podman, which it removes. It prints each case, and with --textfile writes monkeydo_selftest_ok,
       monkeydo_selftest_last_success_timestamp_seconds and monkeydo_selftest_case_ok, each with the Podman version as a
       label. Exit status 1 is a failed case; it takes no lock of the tick's
