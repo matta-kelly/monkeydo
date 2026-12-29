@@ -76,6 +76,7 @@ type unitChange struct {
 	deploy func() error    // makes the app's new version current: nil when the app is at its version already
 	leaves []engine.Change // the app's files that its new version lacks, each to remove
 	budget *Budget
+	files  *sync.Mutex       // held while files are written and reloaded: apps are judged together, so one may be put back as another is written
 	write  map[string][]byte // what it writes: the Quadlet file, its drop-ins, the YAML it plays
 	back   map[string]prior  // each file that moved for it, as it was: what the undo puts back, a used build's included
 }
@@ -150,24 +151,7 @@ func (c *unitChange) Fix(ctx context.Context) (engine.Undo, error) {
 				_, _ = c.sc.ctl()(ctx, "stop", Unit(r.file))
 			}
 		}
-		// the files a restart needs come first, the Quadlet file last: a drop-in's folder goes with its last drop-in
-		names := c.names()
-		for i := len(names) - 1; i >= 0; i-- {
-			name := names[i]
-			if _, wrote := c.write[name]; !wrote {
-				continue
-			}
-			var err error
-			if p := c.back[name]; p.had {
-				err = c.sc.write(ctx, name, p.data)
-			} else {
-				err = c.sc.remove(ctx, name)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		if err := c.reload(ctx); err != nil {
+		if err := c.putBack(ctx); err != nil {
 			return err
 		}
 		var errs []error
@@ -183,6 +167,8 @@ func (c *unitChange) Fix(ctx context.Context) (engine.Undo, error) {
 		}
 		return errors.Join(errs...)
 	}
+	c.files.Lock()
+	defer c.files.Unlock()
 	// what leaves goes first: a unit under a new name may need the port of the one it takes over from
 	for _, l := range c.leaves {
 		back, err := l.Fix(ctx)
@@ -203,6 +189,30 @@ func (c *unitChange) Fix(ctx context.Context) (engine.Undo, error) {
 		}
 	}
 	return undo, c.reload(ctx)
+}
+
+// putBack writes each file as it was, and reloads.
+func (c *unitChange) putBack(ctx context.Context) error {
+	c.files.Lock()
+	defer c.files.Unlock()
+	// the files a restart needs come first, the Quadlet file last: a drop-in's folder goes with its last drop-in
+	names := c.names()
+	for i := len(names) - 1; i >= 0; i-- {
+		name := names[i]
+		if _, wrote := c.write[name]; !wrote {
+			continue
+		}
+		var err error
+		if p := c.back[name]; p.had {
+			err = c.sc.write(ctx, name, p.data)
+		} else {
+			err = c.sc.remove(ctx, name)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return c.reload(ctx)
 }
 
 // moved is whether a file is one of the files it writes.

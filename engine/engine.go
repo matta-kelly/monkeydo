@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -75,7 +76,8 @@ type Result struct {
 	Failed map[string][]Failure // lane -> its failures; the lane itself is the thing when its Plan failed
 	// Releases are the releases the node holds, from the lane that reports them
 	Releases []ReleaseStatus
-	// Applied is each change the tick tried, in order, with how long it took: the events of a deploy come from it
+	// Applied is each change the tick tried, in the order they ended, with how long each took: the events of a deploy
+	// come from it
 	Applied []Applied
 	// Left are the changes the tick left for the next one, for want of time
 	Left []Left
@@ -120,11 +122,22 @@ func (r Result) Things(lane string) []string {
 	return out
 }
 
+// Together is how many app deploys a lane judges at once. A node's boot starts all its apps with no limit, so this is not
+// what a node can carry: it bounds the image pulls and the starts beside the apps that serve.
+const Together = 8
+
 // Run takes each lane through one tick, in order, and keeps rec up to date: what each lane owns after it. Each change it
 // tried is given to each when it ends, so what is said of a change does not wait for the rest of the tick, which may be
 // ended before it is done.
+//
+// The changes of a lane are fixed one at a time, in the lane's order. The deploys of apps that follow one another in it
+// are judged together, up to Together at once, since an app's health is its own and most of a deploy is the wait for it.
+// Any other change waits until all before it are judged, and is judged before the next is fixed.
 func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writer, each ...func(Applied)) Result {
 	res := Result{Failed: map[string][]Failure{}}
+	// held for what the tick has done and said so far: res, what a lane owns, the log, and each, which reads the log
+	var mu sync.Mutex
+	log = &lines{mu: &mu, w: log}
 	for _, lane := range lanes {
 		name := lane.Name()
 		res.Lanes = append(res.Lanes, name)
@@ -137,45 +150,65 @@ func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writ
 		}
 		owned := set(want)
 		was := set(prev)
-		for _, c := range changes {
-			start := time.Now()
-			f, left := apply(ctx, name, c, log)
-			if left != nil {
-				fmt.Fprintf(log, "monkeydo: %s: %s: left for the next tick: %s\n", name, c.Thing(), left.Why)
-				res.Left = append(res.Left, Left{Lane: name, Thing: c.Thing(), Why: left.Why})
-				if was[c.Thing()] {
-					owned[c.Thing()] = true
-				} else {
-					delete(owned, c.Thing())
-				}
-				continue
+		// own is whether the lane owns a thing after the tick
+		own := func(thing string, is bool) {
+			if is {
+				owned[thing] = true
+			} else {
+				delete(owned, thing)
 			}
-			ap := Applied{Lane: name, Thing: c.Thing(), End: time.Now(), Took: time.Since(start), Failure: f}
-			if r, ok := c.(AppChange); ok {
-				if ref, ok := r.App(); ok {
-					ap.AppRef = ref
-				}
-			}
+		}
+		ended := func(c Change, ref AppRef, start time.Time, f *Failure) {
+			mu.Lock()
+			defer mu.Unlock()
+			ap := Applied{Lane: name, Thing: c.Thing(), AppRef: ref, End: time.Now(), Took: time.Since(start), Failure: f}
 			res.Applied = append(res.Applied, ap)
 			for _, say := range each {
 				say(ap)
 			}
 			if f != nil {
 				res.Failed[name] = append(res.Failed[name], *f)
-				// the thing stays as it was, so its ownership does too
-				if was[c.Thing()] {
-					owned[c.Thing()] = true
-				} else {
-					delete(owned, c.Thing())
+				own(c.Thing(), was[c.Thing()]) // the thing stays as it was, so its ownership does too
+				return
+			}
+			own(c.Thing(), c.Owned())
+		}
+		var judged sync.WaitGroup
+		slots := make(chan struct{}, Together)
+		for _, c := range changes {
+			var ref AppRef
+			if r, ok := c.(AppChange); ok {
+				if a, ok := r.App(); ok {
+					ref = a
 				}
+			}
+			if !ref.New {
+				judged.Wait()
+			}
+			slots <- struct{}{}
+			start := time.Now()
+			undo, f, left := fix(ctx, name, c, log)
+			if left != nil {
+				<-slots
+				fmt.Fprintf(log, "monkeydo: %s: %s: left for the next tick: %s\n", name, c.Thing(), left.Why)
+				mu.Lock()
+				res.Left = append(res.Left, Left{Lane: name, Thing: c.Thing(), Why: left.Why})
+				own(c.Thing(), was[c.Thing()])
+				mu.Unlock()
 				continue
 			}
-			if c.Owned() {
-				owned[c.Thing()] = true
-			} else {
-				delete(owned, c.Thing())
+			judged.Go(func() {
+				defer func() { <-slots }()
+				if f == nil {
+					f = judge(ctx, name, c, undo, log)
+				}
+				ended(c, ref, start, f)
+			})
+			if !ref.New {
+				judged.Wait()
 			}
 		}
+		judged.Wait()
 		rec.Set(name, keys(owned))
 	}
 	// what the node holds is said after every lane has run: an app's version is current only once its units run it
@@ -185,6 +218,18 @@ func Run(ctx context.Context, src Source, lanes []Lane, rec *Record, log io.Writ
 		}
 	}
 	return res
+}
+
+// lines is the tick's log, which changes judged together write to: each write is one whole line.
+type lines struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l *lines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 // deployed names each app or program whose version the tick changed.
@@ -198,13 +243,13 @@ func (r Result) deployed() map[string]bool {
 	return out
 }
 
-// apply takes one change through fix and health, and puts it back when health fails. It returns the failure, or nil
-// when the change holds.
-func apply(ctx context.Context, lane string, c Change, log io.Writer) (*Failure, *Deferred) {
+// fix makes one change, and puts back what it made of one that could not be made whole. It returns how to undo the
+// change, or the failure, or why it was left.
+func fix(ctx context.Context, lane string, c Change, log io.Writer) (Undo, *Failure, *Deferred) {
 	undo, err := c.Fix(ctx)
 	var left Deferred
 	if errors.As(err, &left) {
-		return nil, &left
+		return nil, nil, &left
 	}
 	if err != nil {
 		fmt.Fprintf(log, "monkeydo: %s: %s: could not change it, left as it was: %v\n", lane, c.Thing(), err)
@@ -215,8 +260,14 @@ func apply(ctx context.Context, lane string, c Change, log io.Writer) (*Failure,
 				f.Step, f.Reason = "rollback", fmt.Sprintf("%v; then could not put it back: %v", err, uerr)
 			}
 		}
-		return f, nil
+		return nil, f, nil
 	}
+	return undo, nil, nil
+}
+
+// judge says whether a change that was made took, and puts it back when it did not. It returns the failure, or nil when
+// the change holds.
+func judge(ctx context.Context, lane string, c Change, undo Undo, log io.Writer) *Failure {
 	if err := c.Healthy(ctx); err != nil {
 		fmt.Fprintf(log, "monkeydo: %s: %s: unhealthy, rolling back: %v\n", lane, c.Thing(), err)
 		f := &Failure{Thing: c.Thing(), Step: "healthy", Reason: err.Error()}
@@ -226,10 +277,10 @@ func apply(ctx context.Context, lane string, c Change, log io.Writer) (*Failure,
 		} else {
 			fmt.Fprintf(log, "monkeydo: %s: %s: rolled back\n", lane, c.Thing())
 		}
-		return f, nil
+		return f
 	}
 	fmt.Fprintf(log, "monkeydo: %s: %s: ok\n", lane, c.Thing())
-	return nil, nil
+	return nil
 }
 
 func set(xs []string) map[string]bool {

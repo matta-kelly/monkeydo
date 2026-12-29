@@ -8,8 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -269,4 +272,90 @@ func TestAChangeLeftForTheNextTickIsNoFailureAndStaysAsItWas(t *testing.T) {
 	if tick := res.Tick(time.Now(), "v", "r"); !tick.OK || len(tick.Left) != 1 {
 		t.Fatalf("tick %+v", tick)
 	}
+}
+
+// deployChange is the deploy of an app, which says when it is fixed and when it is judged.
+type deployChange struct {
+	fakeChange
+	ref   AppRef
+	fix   func()
+	judge func()
+}
+
+func (c *deployChange) App() (AppRef, bool) { return c.ref, c.ref.App != "" }
+func (c *deployChange) Fix(ctx context.Context) (Undo, error) {
+	c.fix()
+	return c.fakeChange.Fix(ctx)
+}
+func (c *deployChange) Healthy(ctx context.Context) error {
+	c.judge()
+	return c.fakeChange.Healthy(ctx)
+}
+
+type changesLane []Change
+
+func (l changesLane) Name() string { return "containers" }
+func (l changesLane) Plan(context.Context, Source, []string) ([]Change, []string, error) {
+	return l, nil, nil
+}
+
+func TestDeploysAreFixedInTurnAndJudgedTogetherUpToTheLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		fixing, judging, most := 0, 0, 0
+		var lane changesLane
+		for i := range 2*Together + 1 {
+			lane = append(lane, &deployChange{ref: AppRef{App: strconv.Itoa(i), New: true}, fakeChange: fakeChange{thing: strconv.Itoa(i), owned: true},
+				fix: func() {
+					if fixing++; fixing != 1 {
+						t.Error("two changes were made at once")
+					}
+					time.Sleep(time.Millisecond)
+					fixing--
+				},
+				judge: func() {
+					mu.Lock()
+					judging++
+					most = max(most, judging)
+					mu.Unlock()
+					time.Sleep(time.Minute)
+					mu.Lock()
+					judging--
+					mu.Unlock()
+				}})
+		}
+		start := time.Now()
+
+		res := Run(context.Background(), Source{}, []Lane{lane}, newRecord(t), &bytes.Buffer{})
+
+		if !res.OK() || len(res.Applied) != len(lane) || most != Together {
+			t.Fatalf("ok %v, %d applied, %d judged at once, want %d", res.OK(), len(res.Applied), most, Together)
+		}
+		if took := time.Since(start).Round(time.Minute); took != 3*time.Minute {
+			t.Fatalf("%d deploys of a minute took %s, want three rounds", len(lane), took)
+		}
+	})
+}
+
+func TestAChangeThatIsNoDeployIsJudgedBetweenWhatIsBeforeAndAfterIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var got []string
+		say := func(s string) func() { return func() { mu.Lock(); got = append(got, s); mu.Unlock() } }
+		change := func(name string, deploy bool, takes time.Duration) Change {
+			ref := AppRef{App: name, New: deploy}
+			return &deployChange{ref: ref, fakeChange: fakeChange{thing: name, owned: true}, fix: say("fix " + name), judge: func() {
+				time.Sleep(takes)
+				say("judged " + name)()
+			}}
+		}
+		lane := changesLane{change("a", true, 2*time.Minute), change("b", true, time.Minute), change("db", false, time.Minute), change("c", true, 0)}
+
+		Run(context.Background(), Source{}, []Lane{lane}, newRecord(t), &bytes.Buffer{})
+
+		want := "fix a, fix b, judged b, judged a, fix db, judged db, fix c, judged c"
+		if s := strings.Join(got, ", "); s != want {
+			t.Fatalf("got  %s\nwant %s", s, want)
+		}
+	})
 }

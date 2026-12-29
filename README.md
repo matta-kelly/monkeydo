@@ -382,6 +382,12 @@ monkeydo: containers: /etc/containers/systemd/board.kube: left for the next tick
 - the first unit of a tick always runs. A unit that alone needs more than the tick has is the probe rule's to refuse,
   and never deploying it would be worse
 
+**The apps of a release start together.** The lane writes one app at a time, then restarts and judges up to 8 apps at
+once (`Together` in `engine/engine.go`), so a release takes as long as its slowest app and not the sum of them. Each app
+still passes, or fails and is rolled back, alone. systemd keeps the order between units: an app with `After=` on another
+starts when the other's start ends. Any other change (a Quadlet of dazoo's, a network, a file that goes) waits for the
+deploys before it, and is judged before the next change.
+
 **One slow start holds the node.** The lanes run one after the other, under one lock. A start that takes its probe's
 whole time (hearsay-bay's is 1930 seconds, 32 minutes) keeps the later lanes waiting, and the node's next tick says
 `another tick is running`. Other nodes do not wait. Only a pod that cannot serve takes that long: a pod that serves is

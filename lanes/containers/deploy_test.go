@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,36 +24,32 @@ import (
 // releases lane and the containers lane on one node, with releases that are really fetched, and compare what the record
 // says with what each unit was last started on.
 
-// ended is systemd ending the tick at its limit.
-const ended = "systemd ended the tick"
-
 type box struct {
 	t        *testing.T
 	n        *node.Fake
 	checkout string
 	rec      *engine.Record
-	sick     string            // a unit that does not start on this image
-	runs     map[string]string // unit -> the image it was last started on: what really runs
-	kill     string            // systemd ends the tick when it restarts this app: files written, nothing restarted
 	blobs    string
 	held     map[string]string // the releases tick.json lists
 	log      bytes.Buffer
+
+	mu       sync.Mutex
+	sick     string            // a unit that does not start on this image
+	runs     map[string]string // unit -> the image it was last started on: what really runs
+	evs      []engine.Event    // the lines of the tick
+	starting int               // the restarts under way, and the most there were at once
+	most     int
+	takes    time.Duration // how long a restart takes
+
+	// systemd ends the tick at the restart of kill: files written, nothing restarted. When killAfter is set, that is once
+	// the tick has said that app
+	kill, killAfter string
+	ended           chan struct{}
 }
 
 func (b *box) do(line string, _ []byte) (string, error, bool) {
 	if unit, ok := strings.CutPrefix(line, "systemctl restart "); ok {
-		app := strings.TrimSuffix(unit, ".service")
-		if b.kill == app {
-			b.kill = ""
-			panic(ended)
-		}
-		data, _ := os.ReadFile(b.n.Path("/etc/containers/systemd/" + app + ".container"))
-		img := strings.TrimSpace(string(data[bytes.Index(data, []byte("Image="))+6:]))
-		if b.sick != "" && strings.HasSuffix(img, b.sick) {
-			b.runs[app] = "nothing"
-			return "", os.ErrInvalid, true
-		}
-		b.runs[app] = img
+		return b.restart(strings.TrimSuffix(unit, ".service"))
 	}
 	switch {
 	case strings.Contains(line, "is-failed"):
@@ -62,6 +59,36 @@ func (b *box) do(line string, _ []byte) (string, error, bool) {
 	case strings.Contains(line, "NRestarts"):
 		return "0", nil, true
 	}
+	return "", nil, true
+}
+
+func (b *box) restart(app string) (string, error, bool) {
+	b.mu.Lock()
+	if b.kill == app {
+		b.kill = ""
+		for b.killAfter != "" && passes(b.evs)[b.killAfter] == "" {
+			b.mu.Unlock()
+			time.Sleep(time.Millisecond)
+			b.mu.Lock()
+		}
+		b.mu.Unlock()
+		close(b.ended)
+		select {} // the process is gone: nothing after this runs
+	}
+	b.starting++
+	b.most = max(b.most, b.starting)
+	b.mu.Unlock()
+	time.Sleep(b.takes)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.starting--
+	data, _ := os.ReadFile(b.n.Path("/etc/containers/systemd/" + app + ".container"))
+	img := strings.TrimSpace(string(data[bytes.Index(data, []byte("Image="))+6:]))
+	if b.sick != "" && strings.HasSuffix(img, b.sick) {
+		b.runs[app] = "nothing"
+		return "", os.ErrInvalid, true
+	}
+	b.runs[app] = img
 	return "", nil, true
 }
 
@@ -121,29 +148,35 @@ func (b *box) pinPair(v string) {
 }
 
 // tick runs one tick and gives its lines, as they were written: those of a tick that is ended are the ones before its end.
-func (b *box) tick(budget time.Duration) (evs []engine.Event) {
-	defer func() {
-		if r := recover(); r != nil && r != ended {
-			panic(r)
-		}
-	}()
+func (b *box) tick(budget time.Duration) []engine.Event {
 	b.log.Reset()
+	b.evs, b.ended = nil, make(chan struct{})
 	src := engine.Source{Checkout: b.checkout, Node: "mutable/n"}
 	facts := engine.TickFacts{Node: "n", Commit: strings.Repeat("a", 40), Start: time.Now(), LogRef: "n:/x"}
-	res := engine.Run(context.Background(), src, []engine.Lane{
-		releases.Lane{Node: b.n, Blobs: b.blobs, Apps: containers.AppReleases(src)},
-		containers.Lane{Node: b.n, Window: units.Window{For: 2, Step: 1}, Budget: &containers.Budget{Deadline: time.Now().Add(budget)}},
-	}, b.rec, &b.log, func(a engine.Applied) {
-		if e, ok := facts.App(a); ok {
-			evs = append(evs, e)
+	done := make(chan engine.Result, 1)
+	go func() {
+		done <- engine.Run(context.Background(), src, []engine.Lane{
+			releases.Lane{Node: b.n, Blobs: b.blobs, Apps: containers.AppReleases(src)},
+			containers.Lane{Node: b.n, Window: units.Window{For: 2, Step: 1}, Budget: &containers.Budget{Deadline: time.Now().Add(budget)}},
+		}, b.rec, &b.log, func(a engine.Applied) {
+			if e, ok := facts.App(a); ok {
+				b.mu.Lock()
+				b.evs = append(b.evs, e)
+				b.mu.Unlock()
+			}
+		})
+	}()
+	select {
+	case <-b.ended:
+		return b.evs
+	case res := <-done:
+		b.held = map[string]string{}
+		for _, r := range res.Releases {
+			b.held[r.App] = r.Build
 		}
-	})
-	b.held = map[string]string{}
-	for _, r := range res.Releases {
-		b.held[r.App] = r.Build
+		facts.End = time.Now()
+		return append(b.evs, res.Total(facts))
 	}
-	facts.End = time.Now()
-	return append(evs, res.Total(facts))
 }
 
 func (b *box) current(app string) string {
@@ -330,7 +363,7 @@ func TestADeployThatHeldIsSaidThoughItsTickIsEndedLater(t *testing.T) {
 	b.pin("294", "odoo", "sales")
 	b.tick(time.Hour)
 	b.pin("295", "odoo", "sales")
-	b.kill = "sales"
+	b.kill, b.killAfter = "sales", "odoo"
 	evs := b.tick(time.Hour)
 	b.honest(evs)
 	if p := passes(evs); p["odoo"] != "295" || p["sales"] != "" {
@@ -340,6 +373,54 @@ func TestADeployThatHeldIsSaidThoughItsTickIsEndedLater(t *testing.T) {
 	b.honest(evs)
 	if p := passes(evs); p["sales"] != "295" || p["odoo"] != "" {
 		t.Errorf("the next tick says %v", p)
+	}
+}
+
+// suite is the apps of one release, as landl-ai-kit's.
+var suite = []string{"artifacts", "ecom", "gateway", "odoo", "product", "sales", "warehouse"}
+
+func TestTheAppsOfOneReleaseAreRestartedTogetherInOneTick(t *testing.T) {
+	b := newBox(t)
+	b.pin("335", suite...)
+	b.tick(time.Hour)
+	b.pin("337", suite...)
+	b.takes, b.most = time.Second, 0
+
+	// the tick has time for one restart after another only until the first ends: each may need 20 seconds
+	evs := b.tick(20*time.Second + 900*time.Millisecond)
+
+	b.honest(evs)
+	if p := passes(evs); len(p) != len(suite) {
+		t.Errorf("the tick deployed %v; log:\n%s", p, b.log.String())
+	}
+	if b.most != len(suite) {
+		t.Errorf("%d restarts at once, want %d", b.most, len(suite))
+	}
+}
+
+func TestAnAppThatCannotServeIsPutBackAloneWhenItsReleaseIsRestartedTogether(t *testing.T) {
+	b := newBox(t)
+	b.pin("335", suite...)
+	b.tick(time.Hour)
+	b.pin("337", suite...)
+	b.takes, b.sick = 10*time.Millisecond, "ecom:337"
+
+	evs := b.tick(time.Hour)
+
+	b.honest(evs)
+	for _, app := range suite {
+		want := "337"
+		if app == "ecom" {
+			want = "335"
+		}
+		if b.current(app) != want || !strings.HasSuffix(b.runs[app], ":"+want) {
+			t.Errorf("%s: current %s, runs %s, want %s", app, b.current(app), b.runs[app], want)
+		}
+	}
+	for _, e := range evs {
+		if e.App != "" && (e.Verdict == engine.Pass) == (e.App == "ecom") {
+			t.Errorf("%s: %s %s", e.App, e.Verdict, e.Reason)
+		}
 	}
 }
 

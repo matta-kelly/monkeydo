@@ -31,6 +31,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/matta-kelly/monkeydo/engine"
@@ -434,6 +435,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	// a unit is restarted once, after all its files are written, and an app is one change, whatever its units
 	// (unitchange.go); a build a unit uses is its own unit's, and is put back with it if the unit does not settle
 	var groups []engine.Change
+	files := &sync.Mutex{}
 	handled := map[string]bool{}
 	grouped := map[string]bool{}
 	byApp := map[string]*unitChange{}
@@ -445,7 +447,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 		if dropIn(main) || data(main) || !restarted[filepath.Ext(main)] || units.Job(want[main]) || held(main) {
 			continue
 		}
-		g := &unitChange{sc: sc, w: l.Window, file: main, app: owner(owners, main), budget: l.Budget, write: map[string][]byte{}, back: map[string]prior{}}
+		g := &unitChange{sc: sc, w: l.Window, file: main, app: owner(owners, main), budget: l.Budget, files: files, write: map[string][]byte{}, back: map[string]prior{}}
 		restart := false
 		if g.app != nil {
 			if have := byApp[g.app.App]; have != nil {
@@ -492,7 +494,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 		}
 		g := byApp[ref.App]
 		if g == nil {
-			g = &unitChange{sc: sc, w: l.Window, file: name, app: ref, budget: l.Budget, write: map[string][]byte{}, back: map[string]prior{}}
+			g = &unitChange{sc: sc, w: l.Window, file: name, app: ref, budget: l.Budget, files: files, write: map[string][]byte{}, back: map[string]prior{}}
 			byApp[ref.App] = g
 			groups = append(groups, g)
 		}
