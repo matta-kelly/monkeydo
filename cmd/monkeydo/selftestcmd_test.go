@@ -2,7 +2,6 @@ package main
 
 import (
 	"io"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -45,9 +44,10 @@ func TestTheSelfTestsMetricsAreOkAndLastSuccessWithThePodmanVersion(t *testing.T
 }
 
 func TestTheSelfTestRefusesToRunAsAnyoneButRoot(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("the test runs as root")
-	}
+	// a user who is not root, whoever runs the test: crate's check runs it as root
+	was := euid
+	euid = func() int { return 1000 }
+	t.Cleanup(func() { euid = was })
 	var stderr strings.Builder
 	if got := run([]string{"selftest", "--state", t.TempDir()}, io.Discard, &stderr); got != 2 || !strings.Contains(stderr.String(), "runs as root") {
 		t.Fatalf("exit %d: %s", got, stderr.String())

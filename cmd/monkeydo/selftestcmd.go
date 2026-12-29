@@ -21,6 +21,9 @@ import (
 // <name>_last_success_timestamp_seconds, with the Podman version it ran against as a label.
 const selfTestPrefix = "monkeydo_selftest"
 
+// euid is the user the process runs as: os.Geteuid, which a test sets to run as anyone.
+var euid = os.Geteuid
+
 var lastSuccess = regexp.MustCompile(`(?m)^` + selfTestPrefix + `_last_success_timestamp_seconds(?:\{[^}]*\})? (\S+)$`)
 
 // selfTestVerb runs the readiness gate's cases on this node's Podman (containers.SelfTest), in an account's rootless
@@ -35,7 +38,7 @@ func selfTestVerb(args []string, stdout, stderr io.Writer) int {
 	if err := fl.Parse(args); err != nil {
 		return 2
 	}
-	if os.Geteuid() != 0 {
+	if euid() != 0 {
 		fmt.Fprintln(stderr, "monkeydo: selftest runs as root: it reaches the account as the tick does")
 		return 2
 	}
