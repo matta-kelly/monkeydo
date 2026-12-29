@@ -14,6 +14,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/matta-kelly/monkeydo/engine"
+	"github.com/matta-kelly/monkeydo/units"
 )
 
 // The readiness gate. An app is a .kube, and a deploy of it is judged by its unit: Quadlet makes a .kube's unit
@@ -463,7 +464,22 @@ func kubes(want map[string][]byte) []string {
 	return out
 }
 
-// label is what a refusal calls a .kube: its app, or its file without the extension.
+// appContainers are the .container files of a render that an app's release ships and that are not a job
+// (units.Job), in name order. An app's run file is a .kube: the one allowed shape, as an admission policy allows one,
+// with the job as its exception (a CronJob beside a Deployment), since a job has no service to probe. dazoo's own
+// Quadlets are the node's, and no app's (owners has only what renderApps put in from a release).
+func appContainers(want map[string][]byte, owners map[string]engine.AppRef) []string {
+	var out []string
+	for name, file := range want {
+		if _, app := owners[name]; app && filepath.Ext(name) == ".container" && !strings.Contains(name, "/") && !units.Job(file) {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// label is what a refusal calls a run file: its app, or its file without the extension.
 func label(owners map[string]engine.AppRef, file string) string {
 	if ref, ok := owners[file]; ok {
 		return ref.App
@@ -471,13 +487,19 @@ func label(owners map[string]engine.AppRef, file string) string {
 	return strings.TrimSuffix(file, filepath.Ext(file))
 }
 
-// gaps are the lines for each .kube whose deploy the gate does not hold, and each volume a new uid range would lock:
-// a pod with no livenessProbe or no io.containers.sdnotify: healthy reads pass when it cannot serve; and under
+// gaps are the lines for each app run file that is not a .kube, each .kube whose deploy the gate does not hold, and
+// each volume a new uid range would lock: an app's .container is a shape whose gate the lane never reads, so its
+// deploy reads pass when it cannot serve (a job alone may be one: it has no service to probe); a pod with no
+// livenessProbe or no io.containers.sdnotify: healthy reads pass when it cannot serve; and under
 // UserNS=auto, a volume that has data and no :U keeps the files of the uid range it had, which the next range cannot
 // write (Podman gives only an empty volume to the new range); and a gated pod whose probe takes longer to fail than the
 // tick may run (tick, the limit of dazoo-sync.service).
 func gaps(want map[string][]byte, owners map[string]engine.AppRef, tick time.Duration) ([]string, error) {
 	var out []string
+	for _, file := range appContainers(want, owners) {
+		out = append(out, fmt.Sprintf("%s: %s is a .container, and an app runs as a .kube, the one shape whose readiness gate monkeydo reads; "+
+			"ship it as a .kube (only a job, Type=oneshot with no RemainAfterExit=yes and no [Install], may be a .container)", label(owners, file), file))
+	}
 	together := map[string]time.Duration{}
 	count := map[string]int{}
 	for _, file := range kubes(want) {

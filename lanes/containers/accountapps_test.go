@@ -21,9 +21,13 @@ func (b *acctBox) getUser(name string) (string, error, bool) {
 	return name + ":x:1002:1002::/home/" + name + ":/usr/sbin/nologin", nil, true
 }
 
+// The account's app shop is a .kube, as every app is (gaps): acctAppFile is its run file, and acctPod the pod it plays,
+// which a new release moves.
+var acctPod = appYaml("sha-1")
+
 const (
-	acctAppFile = "[Container]\nImage=ghcr.io/example/shop:sha-1\nContainerName=shop\n"
-	acctAppDrop = "[Container]\nNetwork=data.network\nPublishPort=3070:3070\n"
+	acctAppFile = appFile
+	acctAppDrop = "[Kube]\nNetwork=data.network\nPublishPort=3070:3070\n"
 	shopPin     = "shop  sha-1  ghcr.io/example/shop-quadlets  sha256:" + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" + "\n"
 	acctFactory = "[Container]\nImage=assembly.build\n"
 	acctBuild   = "[Build]\nImageTag=localhost/assembly\nFile=/x/Containerfile\n"
@@ -36,9 +40,10 @@ func accountAppWorld(t *testing.T) *acctWorld {
 	w := newAcctWorld(t)
 	w.git("users/assembly/assembly.build", acctBuild)
 	w.git("users/assembly/assembly.container", acctFactory)
-	w.git("users/assembly/apps/shop/shop.container.d/node.conf", acctAppDrop)
+	w.git("users/assembly/apps/shop/shop.kube.d/node.conf", acctAppDrop)
 	w.git("releases", shopPin)
-	w.release("shop", "shop.container", acctAppFile)
+	w.release("shop", "shop.kube", acctAppFile)
+	w.release("shop", "shop.yaml", acctPod)
 	return w
 }
 
@@ -67,11 +72,11 @@ func TestAnAccountsAppWhoseOwnFileSetsUserNSStillRuns(t *testing.T) {
 	w := accountAppWorld(t)
 	// the rule that an app's own file may not set UserNS is the system's alone: a system app is refused for it, an
 	// account's runs, since a rootless container's UserNS is the account's own to set
-	w.release("shop", "shop.container", acctAppFile+"UserNS=host\n")
+	w.release("shop", "shop.kube", acctAppFile+"UserNS=host\n")
 
 	res := w.appTick("assembly")
 
-	run, runOK := w.at("assembly", "shop.container")
+	run, runOK := w.at("assembly", "shop.kube")
 	if !res.OK() || !runOK || run != acctAppFile+"UserNS=host\n" {
 		t.Fatalf("ok %v, run %v %q", res.OK(), runOK, run)
 	}
@@ -85,8 +90,8 @@ func TestAnAccountsAppRunsFromItsReleaseBesideItsDropInsInTheAccountsScope(t *te
 
 	res := w.appTick("assembly")
 
-	run, runOK := w.at("assembly", "shop.container")
-	drop, dropOK := w.at("assembly", "shop.container.d/node.conf")
+	run, runOK := w.at("assembly", "shop.kube")
+	drop, dropOK := w.at("assembly", "shop.kube.d/node.conf")
 	if !res.OK() || !runOK || !dropOK || run != acctAppFile || drop != acctAppDrop {
 		t.Fatalf("ok %v, run %v %q, drop %v %q", res.OK(), runOK, run, dropOK, drop)
 	}
@@ -98,34 +103,34 @@ func TestAnAccountsAppRunsFromItsReleaseBesideItsDropInsInTheAccountsScope(t *te
 			t.Fatalf("root touched the account's home: %s", c)
 		}
 	}
-	if _, err := os.Stat(w.box.n.Path("/etc/containers/systemd/shop.container")); err == nil {
+	if _, err := os.Stat(w.box.n.Path("/etc/containers/systemd/shop.kube")); err == nil {
 		t.Fatal("an account's app went into the system's folder")
 	}
 }
 
 func TestANewReleaseOrDropInOfAnAccountsAppRestartsItsUnit(t *testing.T) {
-	sha2 := strings.Replace(acctAppFile, "sha-1", "sha-2", 1)
+	sha2 := appYaml("sha-2")
 	drop2 := acctAppDrop + "Environment=SHOP=1\n"
 	cases := map[string]struct {
 		change         func(w *acctWorld)
 		run, dropInNow string
 	}{
 		"a new release": {
-			change:    func(w *acctWorld) { w.release("shop", "shop.container", sha2) },
+			change:    func(w *acctWorld) { w.release("shop", "shop.yaml", sha2) },
 			run:       sha2,
 			dropInNow: acctAppDrop,
 		},
 		"a new drop-in": {
-			change:    func(w *acctWorld) { w.git("users/assembly/apps/shop/shop.container.d/node.conf", drop2) },
-			run:       acctAppFile,
+			change:    func(w *acctWorld) { w.git("users/assembly/apps/shop/shop.kube.d/node.conf", drop2) },
+			run:       acctPod,
 			dropInNow: drop2,
 		},
 		// both together: the drop-in must not restart the unit on its own, or the unit runs on the new drop-in with
 		// the old release in between. One restart, after both files are written.
 		"a new release and a new drop-in together": {
 			change: func(w *acctWorld) {
-				w.release("shop", "shop.container", sha2)
-				w.git("users/assembly/apps/shop/shop.container.d/node.conf", drop2)
+				w.release("shop", "shop.yaml", sha2)
+				w.git("users/assembly/apps/shop/shop.kube.d/node.conf", drop2)
 			},
 			run:       sha2,
 			dropInNow: drop2,
@@ -150,10 +155,10 @@ func TestANewReleaseOrDropInOfAnAccountsAppRestartsItsUnit(t *testing.T) {
 		if !res.OK() || restarts != 1 {
 			t.Fatalf("%s: ok %v, shop.service restarts %d %v", name, res.OK(), restarts, w.box.restarted)
 		}
-		if run, _ := w.at("assembly", "shop.container"); run != c.run {
-			t.Fatalf("%s: the run file is %q, not the new one", name, run)
+		if run, _ := w.at("assembly", "shop.yaml"); run != c.run {
+			t.Fatalf("%s: the pod is %q, not the new one", name, run)
 		}
-		if drop, _ := w.at("assembly", "shop.container.d/node.conf"); drop != c.dropInNow {
+		if drop, _ := w.at("assembly", "shop.kube.d/node.conf"); drop != c.dropInNow {
 			t.Fatalf("%s: the drop-in is %q, not the new one", name, drop)
 		}
 		if contains(w.box.restarted, "assembly.service") {
@@ -169,11 +174,11 @@ func TestADropInOfAnAccountsAppThatDoesNotSettleIsPutBackAlone(t *testing.T) {
 		t.Fatal("the account's own Quadlet was not written")
 	}
 	w.box.sickWhen = "Environment=SHOP=bad"
-	w.git("users/assembly/apps/shop/shop.container.d/node.conf", acctAppDrop+"Environment=SHOP=bad\n")
+	w.git("users/assembly/apps/shop/shop.kube.d/node.conf", acctAppDrop+"Environment=SHOP=bad\n")
 
 	res := w.appTick("assembly")
 
-	if drop, _ := w.at("assembly", "shop.container.d/node.conf"); res.OK() || drop != acctAppDrop {
+	if drop, _ := w.at("assembly", "shop.kube.d/node.conf"); res.OK() || drop != acctAppDrop {
 		t.Fatalf("ok %v, drop-in %q", res.OK(), drop)
 	}
 	if _, ok := w.at("assembly", "assembly.container"); !ok {
@@ -185,11 +190,11 @@ func TestANewReleaseOfAnAccountsAppThatDoesNotSettleIsPutBackAlone(t *testing.T)
 	w := accountAppWorld(t)
 	w.appTick("assembly")
 	w.box.sickWhen = "sha-2"
-	w.release("shop", "shop.container", strings.Replace(acctAppFile, "sha-1", "sha-2", 1))
+	w.release("shop", "shop.yaml", appYaml("sha-2"))
 
 	res := w.appTick("assembly")
 
-	if run, _ := w.at("assembly", "shop.container"); res.OK() || run != acctAppFile {
+	if run, _ := w.at("assembly", "shop.yaml"); res.OK() || run != acctPod {
 		t.Fatalf("ok %v, run %q", res.OK(), run)
 	}
 }
@@ -199,28 +204,28 @@ func TestAnAccountAppWithADropInForAFileItsReleaseLacksIsRefused(t *testing.T) {
 	if res := w.appTick("assembly"); !res.OK() {
 		t.Fatalf("the first tick did not hold")
 	}
-	before, ok := w.at("assembly", "shop.container")
+	before, ok := w.at("assembly", "shop.kube")
 	if !ok {
 		t.Fatal("the app did not land first")
 	}
-	// the drop-in is for gone.container, which the release does not have: the app is refused, so the tick changes
+	// the drop-in is for gone.kube, which the release does not have: the app is refused, so the tick changes
 	// nothing of it, and the file it already runs stays as it was
-	w.git("users/assembly/apps/shop/gone.container.d/node.conf", acctAppDrop)
+	w.git("users/assembly/apps/shop/gone.kube.d/node.conf", acctAppDrop)
 
 	res := w.appTick("assembly")
 
-	after, still := w.at("assembly", "shop.container")
+	after, still := w.at("assembly", "shop.kube")
 	if res.OK() || !still || after != before {
 		t.Fatalf("ok %v, run %v %q, was %q", res.OK(), still, after, before)
 	}
-	if _, there := w.at("assembly", "gone.container.d/node.conf"); there {
+	if _, there := w.at("assembly", "gone.kube.d/node.conf"); there {
 		t.Fatal("the drop-in for a file the release lacks was written")
 	}
 }
 
 func TestAnAppWithTwoDropInsLeavesAnAccountWhole(t *testing.T) {
 	w := accountAppWorld(t)
-	w.git("users/assembly/apps/shop/shop.container.d/other.conf", acctAppDrop)
+	w.git("users/assembly/apps/shop/shop.kube.d/other.conf", acctAppDrop)
 	if res := w.appTick("assembly"); !res.OK() {
 		t.Fatalf("the first tick did not hold: %v", res.Failed)
 	}
@@ -228,12 +233,12 @@ func TestAnAppWithTwoDropInsLeavesAnAccountWhole(t *testing.T) {
 
 	res := w.appTick("assembly")
 
-	_, first := w.at("assembly", "shop.container.d/node.conf")
-	_, second := w.at("assembly", "shop.container.d/other.conf")
+	_, first := w.at("assembly", "shop.kube.d/node.conf")
+	_, second := w.at("assembly", "shop.kube.d/other.conf")
 	if !res.OK() || first || second {
 		t.Fatalf("ok %v (%v), first drop-in left %v, second %v", res.OK(), res.Failed, first, second)
 	}
-	if _, err := os.Stat(w.box.n.Path("/home/assembly/.config/containers/systemd/shop.container.d")); err == nil {
+	if _, err := os.Stat(w.box.n.Path("/home/assembly/.config/containers/systemd/shop.kube.d")); err == nil {
 		t.Fatal("the app's drop-in folder was left behind")
 	}
 }
@@ -245,12 +250,12 @@ func TestAnAppThatLeavesAnAccountsGitIsStoppedAndRemovedFromIt(t *testing.T) {
 
 	res := w.appTick("assembly")
 
-	_, run := w.at("assembly", "shop.container")
-	_, drop := w.at("assembly", "shop.container.d/node.conf")
+	_, run := w.at("assembly", "shop.kube")
+	_, drop := w.at("assembly", "shop.kube.d/node.conf")
 	if !res.OK() || run || drop || !contains(w.box.stopped, "shop.service") {
 		t.Fatalf("ok %v, run %v, drop %v, stopped %v", res.OK(), run, drop, w.box.stopped)
 	}
-	if _, err := os.Stat(w.box.n.Path("/home/assembly/.config/containers/systemd/shop.container.d")); err == nil {
+	if _, err := os.Stat(w.box.n.Path("/home/assembly/.config/containers/systemd/shop.kube.d")); err == nil {
 		t.Fatal("the app's empty drop-in folder was left behind")
 	}
 	if _, ok := w.at("assembly", "assembly.container"); !ok {
@@ -267,7 +272,7 @@ func TestCheckRefusesAnAccountsAppForWhatASystemAppsCheckRefuses(t *testing.T) {
 			w.git("users/assembly/apps/shop/notes.txt", "x\n")
 		},
 		"a drop-in folder that is not <file>.<kind>.d": func(w *acctWorld) {
-			w.git("users/assembly/apps/shop/shop.container.d/node.txt", "[Container]\n")
+			w.git("users/assembly/apps/shop/shop.kube.d/node.txt", "[Kube]\n")
 		},
 	}
 	for name, setup := range cases {
@@ -282,7 +287,7 @@ func TestCheckRefusesAnAccountsAppForWhatASystemAppsCheckRefuses(t *testing.T) {
 
 func TestCheckTakesAnAccountsAppWithoutAUserNamespaceDropIn(t *testing.T) {
 	w := accountAppWorld(t)
-	w.git("users/assembly/apps/shop/shop.container.d/node.conf", "[Container]\nNetwork=data.network\n")
+	w.git("users/assembly/apps/shop/shop.kube.d/node.conf", "[Kube]\nNetwork=data.network\n")
 
 	if n, err := CheckApps(engine.Source{Checkout: w.checkout, Node: "mutable/n"}); err != nil || n != 1 {
 		t.Fatalf("an account's app with no UserNS=auto drop-in: counted %d, refused %v; the rule is the system's alone", n, err != nil)
@@ -296,7 +301,8 @@ func TestAnAccountsAppIsAtItsNewVersionOnlyWhenItsUnitHeld(t *testing.T) {
 	w.git("releases", strings.Replace(shopPin, "sha-1", "sha-2", 1))
 	dir := filepath.Join(releaseDir, "shop", "sha-2")
 	digest := strings.Fields(shopPin)[3]
-	_ = node.Write(w.box.n, filepath.Join(dir, "shop.container"), node.File{Data: []byte(strings.Replace(acctAppFile, "sha-1", "sha-2", 1)), Mode: 0o644})
+	_ = node.Write(w.box.n, filepath.Join(dir, "shop.kube"), node.File{Data: []byte(acctAppFile), Mode: 0o644})
+	_ = node.Write(w.box.n, filepath.Join(dir, "shop.yaml"), node.File{Data: []byte(appYaml("sha-2")), Mode: 0o644})
 	_ = node.Write(w.box.n, filepath.Join(dir, ".monkeydo-digest"), node.File{Data: []byte(digest + "\n"), Mode: 0o644})
 	current := func() string {
 		v, _ := os.Readlink(w.box.n.Path(filepath.Join(releaseDir, "shop", "current")))
@@ -305,7 +311,7 @@ func TestAnAccountsAppIsAtItsNewVersionOnlyWhenItsUnitHeld(t *testing.T) {
 
 	w.box.sickWhen = "sha-2"
 	res := w.appTick("assembly")
-	if run, _ := w.at("assembly", "shop.container"); res.OK() || run != acctAppFile || current() != "sha-1" {
+	if run, _ := w.at("assembly", "shop.yaml"); res.OK() || run != acctPod || current() != "sha-1" {
 		t.Fatalf("ok %v, run %q, current %s", res.OK(), run, current())
 	}
 
@@ -319,7 +325,7 @@ func TestAnAccountsAppIsAtItsNewVersionOnlyWhenItsUnitHeld(t *testing.T) {
 
 func TestAnAppInTwoScopesIsRefused(t *testing.T) {
 	w := accountAppWorld(t)
-	w.git("apps/shop/shop.container.d/node.conf", appDrop)
+	w.git("apps/shop/shop.kube.d/node.conf", appDrop)
 	if _, err := CheckApps(engine.Source{Checkout: w.checkout, Node: "mutable/n"}); err == nil || !strings.Contains(err.Error(), "another scope") {
 		t.Fatalf("error %v", err)
 	}

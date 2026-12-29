@@ -279,7 +279,8 @@ func (l Lane) install(ctx context.Context, src engine.Source) (map[string][]byte
 // Refused begins the error of a scope with a gap: what a tick says in its reason, and `monkeydo check` after its lines.
 const Refused = "refused, since a deploy that cannot serve reads pass"
 
-// Gaps are the lines of what the render lacks of the readiness gate and of :U (see gaps). Any one refuses the scope.
+// Gaps are the lines of what the render lacks of the readiness gate and of :U, and of each app run file that is not a
+// .kube (see gaps). Any one refuses the scope.
 func (l Lane) Gaps(ctx context.Context, src engine.Source) ([]string, error) {
 	want, _, owners, err := l.install(ctx, src)
 	if err != nil || want == nil {

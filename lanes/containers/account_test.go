@@ -70,7 +70,7 @@ func (b *acctBox) do(line string, stdin []byte) (string, error, bool) {
 }
 
 // unitFile is what a unit of the account's is made of: its file and its drop-ins, in name order as Quadlet reads them,
-// so a drop-in that breaks the unit is seen to. A drop-in is <file>.<kind>.d/<name>.conf beside the file. The unit's
+// and for a .kube the YAML it plays, so a drop-in or a pod that breaks the unit is seen to. A drop-in is <file>.<kind>.d/<name>.conf beside the file. The unit's
 // name carries its kind (web.service, data-network.service, x-build.service), so each kind names the one file it can be:
 // the kinds are tried in a fixed order, never a map's.
 func (b *acctBox) unitFile(u string) string {
@@ -91,6 +91,12 @@ func (b *acctBox) unitFile(u string) string {
 		for _, d := range drops {
 			more, _ := os.ReadFile(d)
 			data = append(data, more...)
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if yaml, ok := strings.CutPrefix(line, "Yaml="); ok && ext == ".kube" {
+				more, _ := os.ReadFile(filepath.Join(dir, yaml))
+				data = append(data, more...)
+			}
 		}
 		return string(data)
 	}

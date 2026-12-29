@@ -25,8 +25,8 @@ func TestAUnitIsRestartedOnceWhateverMovedForIt(t *testing.T) {
 	}
 	// the kube file stays; a drop-in of the node's and the YAML it plays move together, as when the lane writes its
 	// readiness drop-in and a new release comes in one tick
-	w.git("apps/shop/shop.kube.d/node.conf", kubeDrop+"PublishPort=3071:3071\n")
-	w.release("shop", "shop.yaml", strings.Replace(kubeYaml, "shop:2", "shop:3", 1))
+	w.git("apps/shop/shop.kube.d/node.conf", appDrop+"PublishPort=3071:3071\n")
+	w.release("shop", "shop.yaml", appYaml("sha-3"))
 	before := w.restarts("shop.service")
 
 	res := w.tick()
@@ -36,14 +36,14 @@ func TestAUnitIsRestartedOnceWhateverMovedForIt(t *testing.T) {
 	}
 	drop, _ := w.onBox("shop.kube.d/node.conf")
 	yaml, _ := w.onBox("shop.yaml")
-	if !strings.Contains(drop, "3071") || !strings.Contains(yaml, "shop:3") {
+	if !strings.Contains(drop, "3071") || !strings.Contains(yaml, "shop:sha-3") {
 		t.Fatalf("not all written: %q %q", drop, yaml)
 	}
 
 	// and when the kube file moves too: still one
 	w.release("shop", "shop.kube", kubeFile+"# moved\n")
-	w.git("apps/shop/shop.kube.d/node.conf", kubeDrop+"PublishPort=3072:3072\n")
-	w.release("shop", "shop.yaml", strings.Replace(kubeYaml, "shop:2", "shop:4", 1))
+	w.git("apps/shop/shop.kube.d/node.conf", appDrop+"PublishPort=3072:3072\n")
+	w.release("shop", "shop.yaml", appYaml("sha-4"))
 	before = w.restarts("shop.service")
 	if res := w.tick(); !res.OK() || w.restarts("shop.service")-before != 1 {
 		t.Fatalf("ok %v, %d restarts", res.OK(), w.restarts("shop.service")-before)
@@ -54,16 +54,16 @@ func TestAUnitThatDoesNotSettleHasAllItsFilesPutBackAndIsOneFailure(t *testing.T
 	w := appWorld(t)
 	w.tick()
 	w.sd.sickWhen = "PublishPort=9999"
-	w.git("apps/shop/shop.container.d/node.conf", strings.Replace(appDrop, "3070:3070", "9999:9999", 1))
-	w.release("shop", "shop.container", appFile+"Environment=NEW=1\n")
+	w.git("apps/shop/shop.kube.d/node.conf", strings.Replace(appDrop, "3070:3070", "9999:9999", 1))
+	w.release("shop", "shop.kube", appFile+"ConfigMap=shop.prod.yaml\n")
 	before := w.restarts("shop.service")
 
 	res := w.tick()
 
 	f := res.Failed["containers"]
-	file, _ := w.onBox("shop.container")
-	drop, _ := w.onBox("shop.container.d/node.conf")
-	if len(f) != 1 || f[0].Step != "healthy" || !strings.HasSuffix(f[0].Thing, "shop.container") || file != appFile || drop != appDrop {
+	file, _ := w.onBox("shop.kube")
+	drop, _ := w.onBox("shop.kube.d/node.conf")
+	if len(f) != 1 || f[0].Step != "healthy" || !strings.HasSuffix(f[0].Thing, "shop.kube") || file != appFile || drop != appDrop {
 		t.Fatalf("failed %+v, file %q, drop-in %q", f, file, drop)
 	}
 	// the restart that failed, and the one on the files put back

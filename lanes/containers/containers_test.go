@@ -33,9 +33,9 @@ type sd struct {
 
 func (s *sd) fileOf(u string) string {
 	base := strings.TrimSuffix(u, ".service")
-	for _, ext := range []string{".container", ".network", ".volume"} {
+	for _, ext := range []string{".container", ".kube", ".network", ".volume"} {
 		name := base
-		if ext != ".container" {
+		if ext != ".container" && ext != ".kube" {
 			name = strings.TrimSuffix(base, "-"+ext[1:])
 		}
 		if data, err := os.ReadFile(s.n.Path("/etc/containers/systemd/" + name + ext)); err == nil {

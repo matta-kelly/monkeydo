@@ -240,11 +240,8 @@ func (c *checkable) blob(data []byte) string {
 	return sum
 }
 
-// release fetches an app's release with one run file, as a tarball at a URL, and pins it in git, as its repo's CI and
-// Renovate leave it.
-func (c *checkable) release(app, file, content string) { c.releaseOf(app, file, content) }
-
-// releaseOf is release with several files: a name, then its content, for each.
+// releaseOf fetches an app's release, as a tarball at a URL, and pins it in git, as its repo's CI and Renovate leave it.
+// files are a name, then its content, for each.
 func (c *checkable) releaseOf(app string, files ...string) {
 	c.t.Helper()
 	var buf bytes.Buffer
@@ -259,11 +256,15 @@ func (c *checkable) releaseOf(app string, files ...string) {
 	c.git("releases", fmt.Sprintf("%s sha-1 https://example.test/%s.tar.gz %s\n", app, app, c.blob(buf.Bytes())))
 }
 
-// artifact fetches an app's release with one run file, as an OCI artifact: its manifest and the file as its layer.
-func (c *checkable) artifact(app, file, content string) {
+// artifact fetches an app's release as an OCI artifact: its manifest, and each file as a layer (a name, then its
+// content, for each).
+func (c *checkable) artifact(app string, files ...string) {
 	c.t.Helper()
-	layer := c.blob([]byte(content))
-	m := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"digest":%q,"annotations":{"org.opencontainers.image.title":%q}}]}`, layer, file)
+	var layers []string
+	for i := 0; i+1 < len(files); i += 2 {
+		layers = append(layers, fmt.Sprintf(`{"digest":%q,"annotations":{"org.opencontainers.image.title":%q}}`, c.blob([]byte(files[i+1])), files[i]))
+	}
+	m := `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[` + strings.Join(layers, ",") + `]}`
 	c.git("releases", fmt.Sprintf("%s 1 ghcr.example/o/%s-quadlets %s\n", app, app, c.blob([]byte(m))))
 }
 
@@ -276,6 +277,12 @@ func (c *checkable) onNode(account string) {
 
 // check runs `monkeydo check`, and gives its exit code and what it said.
 func (c *checkable) check() (int, string) { return call(append([]string{"check"}, c.args...)...) }
+
+// shopApp is shop's release as an app ships it: shop.kube, and the gated pod it plays (a name, then its content, for
+// each).
+func shopApp() []string {
+	return []string{"shop.kube", "[Kube]\nYaml=shop.yaml\n", "shop.yaml", shopPod(true)}
+}
 
 // shopPod is a pod for shop.kube to play: gated, it has the annotation, a probe and restartPolicy Never.
 func shopPod(gated bool) string {
@@ -314,13 +321,39 @@ func TestCheckRefusesAPodTheGateDoesNotHoldAndSaysEachGap(t *testing.T) {
 	}
 }
 
+func TestCheckRefusesAnAppThatShipsAContainerAndPassesAJob(t *testing.T) {
+	c := newCheckable(t)
+	c.git("apps/shop/shop.container.d/node.conf", "[Container]\nUserNS=auto\n")
+	c.releaseOf("shop", "shop.container", "[Container]\nImage=shop:1\n")
+
+	code, out := c.check()
+
+	if code != 1 {
+		t.Fatalf("exit %d; an app that ships a .container passed:\n%s", code, out)
+	}
+	for _, want := range []string{
+		"monkeydo: check mutable/n: containers: gap: shop: shop.container is a .container, and an app runs as a .kube, the one shape whose readiness gate monkeydo reads; ship it as a .kube (only a job, Type=oneshot with no RemainAfterExit=yes and no [Install], may be a .container)\n",
+		"monkeydo: check mutable/n: containers: " + containers.Refused + ": 1 lines above\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("want %q:\n%s", want, out)
+		}
+	}
+
+	// a job has no service to probe: its timer starts it, and it ends. It may stay a .container
+	c.releaseOf("shop", "shop.container", "[Container]\nImage=shop:1\n[Service]\nType=oneshot\n")
+	if code, out := c.check(); code != 0 || strings.Contains(out, "gap:") {
+		t.Fatalf("a job: exit %d:\n%s", code, out)
+	}
+}
+
 func TestCheckPassesAnAccountThatRunsOnlyApps(t *testing.T) {
 	c := newCheckable(t)
 	c.onNode("assembly")
 	// nothing under the account's own folder in git: the lane installs its app's run file and drop-in there
-	c.git("users/assembly/apps/shop/shop.container.d/node.conf", "[Container]\nNetwork=data.network\n")
+	c.git("users/assembly/apps/shop/shop.kube.d/node.conf", "[Kube]\nNetwork=data.network\n")
 	c.git("releases", shopPin)
-	c.release("shop", "shop.container", "[Container]\nImage=shop:sha-1\n")
+	c.releaseOf("shop", shopApp()...)
 
 	code, out := c.check()
 
@@ -333,9 +366,9 @@ func TestCheckStillCountsAScopeTheLaneLeavesToALaterTickAsNoUnit(t *testing.T) {
 	// an account not on the node is not this node's scope: no tick applies it, so no unit of its app is this node's
 	// to hold. The lane says so by installing nothing, which is not a scope it would empty; the check says so too.
 	c := newCheckable(t) // git keeps no such account on the node, so the accounts lane never makes it
-	c.git("users/assembly/apps/shop/shop.container.d/node.conf", "[Container]\n")
+	c.git("users/assembly/apps/shop/shop.kube.d/node.conf", "[Kube]\n")
 	c.git("releases", shopPin)
-	c.release("shop", "shop.container", "[Container]\nImage=shop:sha-1\n")
+	c.releaseOf("shop", shopApp()...)
 
 	code, out := c.check()
 
@@ -351,9 +384,9 @@ func TestCheckStillRefusesAClaimedScopeWhoseAppsAreNotPinned(t *testing.T) {
 	// the app check still fires: a scope with an unpinned app does not pass, whichever lane its line refuses at first
 	c := newCheckable(t)
 	c.onNode("assembly")
-	c.git("users/assembly/apps/shop/shop.container.d/node.conf", "[Container]\n")
+	c.git("users/assembly/apps/shop/shop.kube.d/node.conf", "[Kube]\n")
 	c.git("releases", shopPin)
-	c.release("shop", "shop.container", "[Container]\nImage=shop:sha-1\n")
+	c.releaseOf("shop", shopApp()...)
 	// the pin the app now lacks: its release is on the node, so the app check is green before this line and is what
 	// changes, however the scope's own line reads it
 	c.git("releases", "")
@@ -373,9 +406,9 @@ func TestCheckCountsAScopeOfAnAccountsAppAsTheUnitTheLaneInstalls(t *testing.T) 
 	// reads as one unit and is not called one that renders nothing
 	c := newCheckable(t)
 	c.onNode("assembly")
-	c.git("users/assembly/apps/shop/shop.container.d/node.conf", "[Container]\n")
+	c.git("users/assembly/apps/shop/shop.kube.d/node.conf", "[Kube]\n")
 	c.git("releases", shopPin)
-	c.release("shop", "shop.container", "[Container]\nImage=shop:sha-1\n")
+	c.releaseOf("shop", shopApp()...)
 
 	code, out := c.check()
 
@@ -407,9 +440,9 @@ func TestCheckStillRefusesASystemWithNothingInGit(t *testing.T) {
 func TestCheckKeepsTheSystemsRenderAsItIs(t *testing.T) {
 	// an account's app changes nothing of the system's scope: the node's own Quadlet, its app's run file and drop-in
 	c := newCheckable(t)
-	c.git("apps/shop/shop.container.d/node.conf", "[Container]\nUserNS=auto\n")
+	c.git("apps/shop/shop.kube.d/node.conf", "[Kube]\nUserNS=auto\n")
 	c.git("releases", shopPin)
-	c.release("shop", "shop.container", "[Container]\nImage=shop:sha-1\n")
+	c.releaseOf("shop", shopApp()...)
 	c.onNode("assembly")
 	c.git("users/assembly/admin.container", "[Container]\nImage=a\n")
 
@@ -427,9 +460,9 @@ func TestCheckKeepsTheSystemsCountOfItsOwnFolder(t *testing.T) {
 	// the system's line counts the node's own Quadlets, as it always did: its app's units are the apps line's to prove,
 	// and its app's run files must still be on the node for the scope to be one the lane would apply
 	c := newCheckable(t)
-	c.git("apps/shop/shop.container.d/node.conf", "[Container]\nUserNS=auto\n")
+	c.git("apps/shop/shop.kube.d/node.conf", "[Kube]\nUserNS=auto\n")
 	c.git("releases", shopPin)
-	c.release("shop", "shop.container", "[Container]\nImage=shop:sha-1\n")
+	c.releaseOf("shop", shopApp()...)
 
 	code, out := c.check()
 
@@ -445,9 +478,9 @@ func TestCheckCountsAnAccountNotOnTheNodeAsNoUnit(t *testing.T) {
 	c := newCheckable(t)
 	// git keeps another account on the node, and not this one
 	c.onNode("landl-db")
-	c.git("users/assembly/apps/shop/shop.container.d/node.conf", "[Container]\n")
+	c.git("users/assembly/apps/shop/shop.kube.d/node.conf", "[Kube]\n")
 	c.git("releases", shopPin)
-	c.release("shop", "shop.container", "[Container]\nImage=shop:sha-1\n")
+	c.releaseOf("shop", shopApp()...)
 
 	code, out := c.check()
 
@@ -463,8 +496,8 @@ func TestCheckTakesAnAccountAppAsItTakesASystemApp(t *testing.T) {
 	c := newCheckable(t)
 	c.onNode("assembly")
 	c.git("users/assembly/assembly.container", "[Container]\nImage=a\n")
-	c.git("users/assembly/apps/shop/shop.container.d/node.conf", "[Container]\nNetwork=data.network\n")
-	c.release("shop", "shop.container", "[Container]\nImage=shop:sha-1\n")
+	c.git("users/assembly/apps/shop/shop.kube.d/node.conf", "[Kube]\nNetwork=data.network\n")
+	c.releaseOf("shop", shopApp()...)
 
 	if code, out := c.check(); code != 0 || !strings.Contains(out, "apps: 1 ok") {
 		t.Fatalf("a good account app: exit %d:\n%s", code, out)
@@ -482,14 +515,14 @@ func TestCheckRendersAppsFromTheirPinsNeverFromTheMachineItRunsOn(t *testing.T) 
 	// so the same commit passes or fails the same on any machine, whatever it has installed
 	for _, account := range []string{"", "assembly"} {
 		c := newCheckable(t)
-		dir := "apps/shop/shop.container.d/node.conf"
-		drop := "[Container]\nUserNS=auto\n"
+		dir := "apps/shop/shop.kube.d/node.conf"
+		drop := "[Kube]\nUserNS=auto\n"
 		if account != "" {
 			c.onNode(account)
-			dir, drop = "users/"+account+"/"+dir, "[Container]\n"
+			dir, drop = "users/"+account+"/"+dir, "[Kube]\n"
 		}
 		c.git(dir, drop)
-		c.release("shop", "shop.container", "[Container]\nImage=shop:sha-1\n")
+		c.releaseOf("shop", shopApp()...)
 		if code, out := c.check(); code != 0 {
 			t.Fatalf("%q: a fetched pin: exit %d:\n%s", account, code, out)
 		}
@@ -508,8 +541,8 @@ func TestCheckRendersAppsFromTheirPinsNeverFromTheMachineItRunsOn(t *testing.T) 
 
 func TestCheckRendersAnArtifactFromItsManifestAndLayersEachProvedByItsDigest(t *testing.T) {
 	c := newCheckable(t)
-	c.git("apps/shop/shop.container.d/node.conf", "[Container]\nUserNS=auto\n")
-	c.artifact("shop", "shop.container", "[Container]\nImage=shop:1\n")
+	c.git("apps/shop/shop.kube.d/node.conf", "[Kube]\nUserNS=auto\n")
+	c.artifact("shop", shopApp()...)
 	if code, out := c.check(); code != 0 || !strings.Contains(out, "apps: 1 ok") {
 		t.Fatalf("a fetched artifact: exit %d:\n%s", code, out)
 	}
@@ -530,8 +563,8 @@ func TestCheckRendersAnArtifactFromItsManifestAndLayersEachProvedByItsDigest(t *
 
 func TestCheckOfANodeWithAppsNeedsTheFetchedReleases(t *testing.T) {
 	c := newCheckable(t)
-	c.git("apps/shop/shop.container.d/node.conf", "[Container]\nUserNS=auto\n")
-	c.release("shop", "shop.container", "[Container]\nImage=shop:sha-1\n")
+	c.git("apps/shop/shop.kube.d/node.conf", "[Kube]\nUserNS=auto\n")
+	c.releaseOf("shop", shopApp()...)
 	c.args = c.args[:len(c.args)-2] // no --releases
 
 	code, out := c.check()
@@ -549,8 +582,8 @@ func TestCheckOfANodeWithAppsNeedsTheFetchedReleases(t *testing.T) {
 func TestPinsNamesWhatACheckRendersFromAndNothingElse(t *testing.T) {
 	c := newCheckable(t)
 	c.onNode("assembly")
-	c.git("apps/shop/shop.container.d/node.conf", "[Container]\nUserNS=auto\n")
-	c.git("users/assembly/apps/desk/desk.container.d/node.conf", "[Container]\n")
+	c.git("apps/shop/shop.kube.d/node.conf", "[Kube]\nUserNS=auto\n")
+	c.git("users/assembly/apps/desk/desk.kube.d/node.conf", "[Kube]\n")
 	tool := "tool 1 https://example.test/tool.tgz sha256:" + strings.Repeat("b", 64) + "\n"
 	shop := "shop 1 ghcr.example/o/shop-quadlets sha256:" + strings.Repeat("c", 64) + "\n"
 	desk := "desk 2 https://example.test/desk.tgz sha256:" + strings.Repeat("d", 64) + "\n"

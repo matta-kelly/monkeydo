@@ -236,6 +236,61 @@ func TestEachUngatedKubeIsNamedAndEachVolumeWithoutUUnderUserNSAuto(t *testing.T
 	}
 }
 
+// shopContainer is an app run file in the shape no app may ship: a .container that is no job.
+const shopContainer = "[Container]\nImage=ghcr.io/example/shop:sha-1\n"
+
+func TestAnAppsRunFileIsAKubeAndOnlyAJobMayBeAContainer(t *testing.T) {
+	shop := map[string]engine.AppRef{"shop.container": {App: "shop"}, "shop.container.d/node.conf": {App: "shop"}}
+	want := map[string][]byte{"shop.container": []byte(shopContainer), "shop.container.d/node.conf": []byte("[Container]\nUserNS=auto\n")}
+	lines, err := gaps(want, shop, 0)
+	if err != nil || strings.Join(lines, "\n") != "shop: shop.container is a .container, and an app runs as a .kube, the one shape whose readiness gate monkeydo reads; "+
+		"ship it as a .kube (only a job, Type=oneshot with no RemainAfterExit=yes and no [Install], may be a .container)" {
+		t.Fatalf("an app's .container: %q, err %v", lines, err)
+	}
+	// a job (units.Job) has no service to probe: its timer starts it, and it ends
+	for name, file := range map[string]string{
+		"a job":                         shopContainer + "[Service]\nType=oneshot\n",
+		"a job with RemainAfterExit=no": shopContainer + "[Service]\nType=oneshot\nRemainAfterExit=no\n",
+	} {
+		if lines, _ := gaps(map[string][]byte{"shop.container": []byte(file)}, shop, 0); len(lines) != 0 {
+			t.Errorf("%s: %q", name, lines)
+		}
+	}
+	// a oneshot that stays active, or that boot starts, is a service, not a job
+	for name, file := range map[string]string{
+		"RemainAfterExit=yes": shopContainer + "[Service]\nType=oneshot\nRemainAfterExit=yes\n",
+		"an [Install]":        shopContainer + "[Service]\nType=oneshot\n[Install]\nWantedBy=default.target\n",
+	} {
+		if lines, _ := gaps(map[string][]byte{"shop.container": []byte(file)}, shop, 0); len(lines) != 1 {
+			t.Errorf("%s: %q", name, lines)
+		}
+	}
+	// dazoo's own .container is no app: the rule is for what a release ships
+	if lines, _ := gaps(map[string][]byte{"web.container": []byte(web)}, nil, 0); len(lines) != 0 {
+		t.Fatalf("dazoo's .container: %q", lines)
+	}
+}
+
+func TestATickRefusesAnAppThatShipsAContainer(t *testing.T) {
+	w := newWorld(t)
+	w.git("web.container", web)
+	w.git("releases", pin)
+	w.git("apps/shop/shop.container.d/node.conf", "[Container]\nUserNS=auto\n")
+	w.release("shop", "shop.container", shopContainer)
+
+	res := w.tick()
+
+	f := res.Failed["containers"]
+	if res.OK() || len(f) != 1 || f[0].Step != "plan" || !strings.HasPrefix(f[0].Reason, Refused+": shop: shop.container is a .container") {
+		t.Fatalf("ok %v, failed %+v", res.OK(), f)
+	}
+	for _, file := range []string{"shop.container", "web.container"} {
+		if _, ok := w.onBox(file); ok {
+			t.Fatalf("a refused scope put %s on the node", file)
+		}
+	}
+}
+
 // gatedWorld is a node with the app shop, a .kube whose YAML is yaml, and a drop-in with UserNS=auto.
 func gatedWorld(t *testing.T, yaml string) *world {
 	w := newWorld(t)

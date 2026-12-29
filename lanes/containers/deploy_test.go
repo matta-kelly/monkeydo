@@ -82,8 +82,9 @@ func (b *box) restart(app string) (string, error, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.starting--
-	data, _ := os.ReadFile(b.n.Path("/etc/containers/systemd/" + app + ".container"))
-	img := strings.TrimSpace(string(data[bytes.Index(data, []byte("Image="))+6:]))
+	// what runs is the image of the pod the app's .kube plays
+	data, _ := os.ReadFile(b.n.Path("/etc/containers/systemd/" + app + ".yaml"))
+	img, _, _ := strings.Cut(string(data[bytes.Index(data, []byte("image: "))+7:]), "\n")
 	if b.sick != "" && strings.HasSuffix(img, b.sick) {
 		b.runs[app] = "nothing"
 		return "", os.ErrInvalid, true
@@ -127,23 +128,38 @@ func (b *box) publish(app, v string, files map[string]string) string {
 	return app + " " + v + " ghcr.io/x/" + app + "-quadlets " + b.blob(`{"schemaVersion":2,"layers":[`+strings.Join(layers, ",")+`]}`) + "\n"
 }
 
-const dropIn = "[Container]\nUserNS=auto\n"
+const dropIn = "[Kube]\nUserNS=auto\n"
 
 func image(app, v string) string { return "[Container]\nImage=ghcr.io/x/" + app + ":" + v + "\n" }
 
-// pin publishes version v of each app, one container each, and lands its pin in git.
+// kube is the run files of unit at version v, as an app ships them: its .kube, and the pod it plays, which the readiness
+// gate holds. more are other files of the same release.
+func kube(unit, v string, more map[string]string) map[string]string {
+	files := map[string]string{
+		unit + ".kube": "[Kube]\nYaml=" + unit + ".yaml\n",
+		unit + ".yaml": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: " + unit + "\n  annotations:\n    io.containers.sdnotify: healthy\nspec:\n" +
+			"  restartPolicy: Never\n  containers:\n    - name: " + unit + "\n      image: ghcr.io/x/" + unit + ":" + v + "\n" +
+			"      livenessProbe:\n        httpGet: { path: /, port: 8080 }\n",
+	}
+	for name, data := range more {
+		files[name] = data
+	}
+	return files
+}
+
+// pin publishes version v of each app, one .kube each, and lands its pin in git.
 func (b *box) pin(v string, apps ...string) {
 	for _, a := range apps {
-		b.git("releases/"+a, b.publish(a, v, map[string]string{a + ".container": image(a, v)}))
-		b.git("apps/"+a+"/"+a+".container.d/node.conf", dropIn)
+		b.git("releases/"+a, b.publish(a, v, kube(a, v, nil)))
+		b.git("apps/"+a+"/"+a+".kube.d/node.conf", dropIn)
 	}
 }
 
 // pinPair is pin for the app shop of two units, shop-api and shop-web.
 func (b *box) pinPair(v string) {
-	b.git("releases/shop", b.publish("shop", v, map[string]string{"shop-api.container": image("shop-api", v), "shop-web.container": image("shop-web", v)}))
+	b.git("releases/shop", b.publish("shop", v, kube("shop-api", v, kube("shop-web", v, nil))))
 	for _, u := range []string{"shop-api", "shop-web"} {
-		b.git("apps/shop/"+u+".container.d/node.conf", dropIn)
+		b.git("apps/shop/"+u+".kube.d/node.conf", dropIn)
 	}
 }
 
@@ -284,7 +300,7 @@ func TestALaneThatRefusesDeploysNothing(t *testing.T) {
 	b.pin("294", "odoo", "sales")
 	b.tick(time.Hour)
 	b.pin("295", "sales")
-	b.git("apps/odoo/gone.container.d/node.conf", "[Container]\nUserNS=auto\n")
+	b.git("apps/odoo/gone.kube.d/node.conf", dropIn)
 	b.honest(b.tick(time.Hour))
 }
 
@@ -299,7 +315,7 @@ func TestATickEndedAtItsRestartOfABadVersionIsPutBackByTheNextTick(t *testing.T)
 	evs := b.tick(time.Hour)
 	b.honest(evs)
 	cur := b.current("sales")
-	data, _ := os.ReadFile(b.n.Path("/etc/containers/systemd/sales.container"))
+	data, _ := os.ReadFile(b.n.Path("/etc/containers/systemd/sales.yaml"))
 	if evs[0].Verdict != engine.Fail || cur != "294" || !strings.Contains(string(data), ":294") || !strings.HasSuffix(b.runs["sales"], ":294") {
 		t.Errorf("%+v\ncurrent %s, file %s, runs %s", evs[0], cur, data, b.runs["sales"])
 	}
@@ -386,8 +402,9 @@ func TestTheAppsOfOneReleaseAreRestartedTogetherInOneTick(t *testing.T) {
 	b.pin("337", suite...)
 	b.takes, b.most = time.Second, 0
 
-	// the tick has time for one restart after another only until the first ends: each may need 20 seconds
-	evs := b.tick(20*time.Second + 900*time.Millisecond)
+	// the tick has time for one restart after another only until the first ends: each gated pod may need 1m48s (its
+	// probe, of Kubernetes's defaults, fails in 33 seconds, then the margin and the settle window)
+	evs := b.tick(108*time.Second + 900*time.Millisecond)
 
 	b.honest(evs)
 	if p := passes(evs); len(p) != len(suite) {
@@ -508,7 +525,7 @@ func TestAVersionThatMovesNoFileIsDeployedWithNoRestart(t *testing.T) {
 	b := newBox(t)
 	b.pin("294", "sales")
 	b.tick(time.Hour)
-	b.git("releases/sales", b.publish("sales", "295", map[string]string{"sales.container": image("sales", "294"), "NOTES": "a change of words"}))
+	b.git("releases/sales", b.publish("sales", "295", kube("sales", "294", map[string]string{"NOTES": "a change of words"})))
 	b.runs = map[string]string{}
 	if p := passes(b.tick(time.Hour)); p["sales"] != "295" || b.current("sales") != "295" || len(b.runs) != 0 {
 		t.Errorf("the record says %v, current %s, restarted %v", p, b.current("sales"), b.runs)
@@ -517,9 +534,10 @@ func TestAVersionThatMovesNoFileIsDeployedWithNoRestart(t *testing.T) {
 
 func TestAnAppOfJobsAloneIsAtItsVersionWhenItsFilesAre(t *testing.T) {
 	b := newBox(t)
+	// a job is the one app run file that may be a .container: its timer starts it, so it has no service to probe
 	job := func(v string) string { return image("load", v) + "[Service]\nType=oneshot\n" }
 	b.git("releases/load", b.publish("load", "1", map[string]string{"load.container": job("1")}))
-	b.git("apps/load/load.container.d/node.conf", dropIn)
+	b.git("apps/load/load.container.d/node.conf", "[Container]\nUserNS=auto\n")
 	evs := b.tick(time.Hour)
 	if p := passes(evs); p["load"] != "1" || b.current("load") != "1" || b.runs["load"] != "" {
 		t.Errorf("the record says %v, current %s, started on %q", p, b.current("load"), b.runs["load"])
@@ -535,12 +553,12 @@ func TestAUnitANewVersionDropsLeavesWithItAndComesBackWithTheApp(t *testing.T) {
 	b.pinPair("1")
 	b.tick(time.Hour)
 	there := func() bool {
-		_, err := os.Stat(b.n.Path("/etc/containers/systemd/shop-web.container"))
+		_, err := os.Stat(b.n.Path("/etc/containers/systemd/shop-web.kube"))
 		return err == nil
 	}
 	// version 2 has no shop-web
-	b.git("releases/shop", b.publish("shop", "2", map[string]string{"shop-api.container": image("shop-api", "2")}))
-	_ = os.RemoveAll(filepath.Join(b.checkout, "nodes/mutable/n/apps/shop/shop-web.container.d"))
+	b.git("releases/shop", b.publish("shop", "2", kube("shop-api", "2", nil)))
+	_ = os.RemoveAll(filepath.Join(b.checkout, "nodes/mutable/n/apps/shop/shop-web.kube.d"))
 	b.pin("2", "odoo")
 
 	b.tick(5 * time.Second)

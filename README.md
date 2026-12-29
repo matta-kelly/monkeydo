@@ -187,8 +187,12 @@ to the account's `~/.config/containers/systemd`, in its own systemd.
 
 **Apps.** An app is a release whose run files are Quadlets, shipped by its repo with nothing about the node:
 
-- the run files are `.container` files, or a `.kube` with the Kubernetes YAML it plays (`Yaml=`, `ConfigMap=`, each
-  `<app>.yaml` or `<app>.<name>.yaml`), which crate ships from a repo's definition
+- the run file is a `.kube` with the Kubernetes YAML it plays (`Yaml=`, `ConfigMap=`, each `<app>.yaml` or
+  `<app>.<name>.yaml`), which crate ships from a repo's definition. It is the one shape whose
+  [readiness gate](#the-readiness-gate) monkeydo reads, so an app's `.container` is a gap and refuses the scope. The one
+  exception is a [job](#containers) (`Type=oneshot`, no `RemainAfterExit=yes`, no `[Install]`): its timer starts it and
+  it ends, so it has no service to probe, and it may be a `.container`. dazoo's own Quadlets are not apps, and keep any
+  shape
 - git holds the node's side in `apps/<app>/`: one drop-in for each of the app's files, `<file>.container.d/<name>.conf`
   or `<file>.kube.d/<name>.conf` (network, ports, registry login, order)
 - all go into `/etc/containers/systemd`. A new release or drop-in restarts only what it changed (a `.kube` when it or its
@@ -395,11 +399,12 @@ READY at its first passing check. The node's tick timer must allow the longest s
 
 ### The gate's refusals
 
-A deploy the gate does not hold reads `pass` when its app cannot serve. So the lane checks every `.kube` it renders,
-and each problem is a line:
+A deploy the gate does not hold reads `pass` when its app cannot serve. So the lane checks each app's run file and every
+`.kube` it renders, and each problem is a line:
 
 | Line | When |
 | --- | --- |
+| `<app>: <file> is a .container, and an app runs as a .kube, the one shape whose readiness gate monkeydo reads; ship it as a .kube (...)` | an app's release ships a `.container` that is not a job (`units.Job`). The gate is read only in a `.kube`, so its deploy would read pass when it cannot serve. dazoo's own Quadlets are not checked |
 | `<app>: no readiness gate; a deploy that cannot serve reads pass` | some container has no `livenessProbe`, or the pod has no `io.containers.sdnotify: healthy` |
 | `<app>: volume <name> at <path> has no :U; a new uid range loses write access` | the pod runs under `UserNS=auto` (in its file or a drop-in) and mounts a `persistentVolumeClaim` whose `mountPath` has no `:U`. Podman gives a volume to a new uid range only while it is empty, so the next range cannot write the data |
 | `<app>: restartPolicy is Always, not Never: podman restarts a container whose probe fails, so a slow spell kills the app` | the pod has a probe and its `restartPolicy` is not `Never` (or it has none) |
