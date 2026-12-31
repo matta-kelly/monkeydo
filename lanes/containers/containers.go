@@ -403,7 +403,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 		if err != nil {
 			return nil, nil, err
 		}
-		leaves[app] = append(leaves[app], &change{sc: sc, w: l.Window, file: name, job: units.Job(file), held: held(name)})
+		leaves[app] = append(leaves[app], &change{sc: sc, file: name, job: units.Job(file), held: held(name)})
 	}
 	changes := l.removals(sc, gone, want)
 
@@ -508,7 +508,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	// what moves for no unit that restarts is written, and nothing is restarted for it
 	for _, name := range names {
 		if moved[name] && !handled[name] {
-			changes = append(changes, &change{sc: sc, w: l.Window, file: name, keep: true, data: want[name], app: owner(owners, name), held: held(name)})
+			changes = append(changes, &change{sc: sc, file: name, keep: true, data: want[name], app: owner(owners, name), held: held(name)})
 		}
 	}
 	changes = append(changes, groups...)
@@ -534,7 +534,7 @@ func (l Lane) removals(sc scope, have []string, want map[string][]byte) []engine
 	sort.Strings(gone)
 	var changes []engine.Change
 	for _, name := range gone {
-		changes = append(changes, &change{sc: sc, w: l.Window, file: name, keep: false})
+		changes = append(changes, &change{sc: sc, file: name, keep: false})
 	}
 	return changes
 }
@@ -658,23 +658,16 @@ func appRef(a *engine.AppRef) (engine.AppRef, bool) {
 	return *a, true
 }
 
-// change writes or removes one Quadlet file or drop-in, and brings its unit to match.
+// change removes one file and stops its unit, or writes one that no unit restarts for. A file a unit restarts for is a
+// unitChange's (unitchange.go).
 type change struct {
-	sc       scope
-	w        units.Window
-	file     string
-	keep     bool
-	data     []byte
-	restarts bool // a written drop-in restarts its unit: its file does not move this tick
-	job      bool // its unit is a job, which its timer starts: never restarted here
-	app      *engine.AppRef
-	gate     Gate // of its .kube, when it is one
-	held     bool // its unit is declared stopped: it is written, never restarted
-}
-
-// restartsUnit is whether writing this path restarts its unit and watches it settle.
-func (c *change) restartsUnit() bool {
-	return c.keep && c.restarts && !c.job && !c.held && restarted[filepath.Ext(base(c.file))]
+	sc   scope
+	file string
+	keep bool
+	data []byte
+	job  bool // its unit is a job, which its timer starts: never restarted here
+	app  *engine.AppRef
+	held bool // its unit is declared stopped: it is written, never restarted
 }
 
 func (c *change) Thing() string              { return c.sc.path(c.file) }
@@ -700,7 +693,7 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 			if err := c.reload(ctx); err != nil {
 				return err
 			}
-			if restarted[filepath.Ext(base(c.file))] && (!dropIn(c.file) || c.restarts) && !c.job && !c.held {
+			if restarted[filepath.Ext(base(c.file))] && !dropIn(c.file) && !c.job && !c.held {
 				_, err := c.sc.ctl()(ctx, "restart", u)
 				return err
 			}
@@ -742,14 +735,8 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 	return undo, c.reload(ctx)
 }
 
-// Healthy restarts a changed unit and watches it settle. A removal, or a kind whose unit is not restarted, has nothing
-// to watch.
-func (c *change) Healthy(ctx context.Context) error {
-	if !c.restartsUnit() {
-		return nil
-	}
-	return settle(ctx, c.sc, Unit(c.file), c.w, c.gate)
-}
+// Healthy has nothing to watch: no unit was restarted.
+func (c *change) Healthy(context.Context) error { return nil }
 
 // gateFor is the gate of the .kube a path is, or is a drop-in of: zero for any other file. Its YAML was read when the
 // render was proved, so an error here is a render that no longer reads, which has no gate.
