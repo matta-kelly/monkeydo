@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/matta-kelly/monkeydo/engine"
 	"github.com/matta-kelly/monkeydo/node"
@@ -36,6 +38,9 @@ func (a *apt) do(line string, _ []byte) (string, error, bool) {
 		p := f[len(f)-1]
 		if a.missing[p] {
 			return "E: Unable to locate package " + p, errors.New("exit status 100"), true
+		}
+		if slices.Contains(f, "--download-only") {
+			return "", nil, true
 		}
 		if !a.broken[p] {
 			a.installed[p] = true
@@ -80,9 +85,12 @@ func (w *world) list(content string) {
 	}
 }
 
-func (w *world) tick() engine.Result {
+func (w *world) tick() engine.Result { return w.tickUntil(time.Time{}) }
+
+// tickUntil is a tick that must be done with apt by then.
+func (w *world) tickUntil(by time.Time) engine.Result {
 	w.log.Reset()
-	return engine.Run(context.Background(), engine.Source{Checkout: w.checkout, Node: "mutable/n"}, []engine.Lane{Lane{Node: w.node}}, w.rec, &w.log)
+	return engine.Run(context.Background(), engine.Source{Checkout: w.checkout, Node: "mutable/n"}, []engine.Lane{Lane{Node: w.node, By: by}}, w.rec, &w.log)
 }
 
 func (w *world) ran(prefix string) int {
@@ -187,7 +195,44 @@ func TestASecondTickChangesNothing(t *testing.T) {
 	w.tick()
 	before := len(w.node.Calls())
 	res := w.tick()
-	if !res.OK() || w.log.Len() != 0 || w.ran("apt-get") != 2 || len(w.node.Calls()) != before+1 {
+	if !res.OK() || w.log.Len() != 0 || w.ran("apt-get") != 3 || len(w.node.Calls()) != before+1 {
 		t.Fatalf("ok %v, log %q, calls %v", res.OK(), w.log.String(), w.node.Calls())
+	}
+}
+
+func TestALargePackageIsGivenTheTimeOfTheTickToInstallAndToGo(t *testing.T) {
+	w := newWorld(t)
+	w.node.Takes = map[string]time.Duration{
+		"apt-get install -y -qq --no-install-recommends mergerfs": 3 * time.Minute,
+		"apt-get remove -y -qq mergerfs":                          3 * time.Minute,
+	}
+	w.list("mergerfs\n")
+	if res := w.tickUntil(time.Now().Add(4 * time.Minute)); !res.OK() || !w.apt.installed["mergerfs"] {
+		t.Fatalf("installed %v, %+v", w.apt.installed, res.Failed)
+	}
+	w.list("")
+	if res := w.tickUntil(time.Now().Add(4 * time.Minute)); !res.OK() || w.apt.installed["mergerfs"] {
+		t.Fatalf("installed %v, %+v", w.apt.installed, res.Failed)
+	}
+}
+
+func TestAptIsNeverStartedOnThePackagesOfATickThatHasNoTimeToLetItFinish(t *testing.T) {
+	w := newWorld(t)
+	w.list("mergerfs\n")
+	res := w.tickUntil(time.Now().Add(30 * time.Second))
+	if !res.OK() || len(res.Left) != 1 || w.ran("apt-get") != 0 || len(w.rec.Owned("packages")) != 0 {
+		t.Fatalf("failed %+v, left %+v, calls %v", res.Failed, res.Left, w.node.Calls())
+	}
+	if res := w.tick(); !res.OK() || !w.apt.installed["mergerfs"] {
+		t.Fatalf("the next tick: %+v", res.Failed)
+	}
+}
+
+func TestAPackageThatDoesNotDownloadInTimeIsNoInstallCutOff(t *testing.T) {
+	w := newWorld(t)
+	w.node.Takes = map[string]time.Duration{"apt-get install -y -qq --no-install-recommends --download-only mergerfs": 2 * time.Minute}
+	w.list("mergerfs\n")
+	if res := w.tick(); res.OK() || w.apt.installed["mergerfs"] || w.ran("apt-get remove") != 0 {
+		t.Fatalf("ok %v, calls %v", res.OK(), w.node.Calls())
 	}
 }

@@ -169,7 +169,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	n := node.Real{Root: *root}
 	// the tick's time for restarts: what dazoo-sync.service gives it, less what the rest of the tick needs
 	budget := containers.TickBudget(src, began)
-	known := map[string]engine.Lane{"files": files.Lane{Node: n, Window: units.Default}, "packages": packages.Lane{Node: n}, "releases": releases.Lane{Node: n, Apps: containers.AppReleases(src), Time: containers.Downloads(src, began)},
+	known := map[string]engine.Lane{"files": files.Lane{Node: n, Window: units.Default}, "packages": packages.Lane{Node: n, By: budget.Deadline}, "releases": releases.Lane{Node: n, Apps: containers.AppReleases(src), Time: containers.Downloads(src, began)},
 		"accounts": accounts.Lane{Node: n}, "units": unitlane.Lane{Node: n, Window: units.Default},
 		"secrets": secrets.Lane{Node: n, Window: units.Default}, "containers": containers.Lane{Node: n, Window: units.Default, Budget: budget}}
 	names := strings.Split(*laneList, ",")

@@ -125,6 +125,11 @@ A group line is `group <name> [<member>,<member>...]`, for example `group crate-
 
 Debian packages, by name. Only packages monkeydo installed are ever removed.
 
+- a package is downloaded first, and then installed. The download may be ended at 60 seconds: apt keeps what it has, and
+  the next tick goes on from there
+- an install or a removal has all the time the tick has left, since a `dpkg` that is ended in the middle can need a repair
+  by hand. With less than a minute left, it waits for the next tick
+
 ### releases
 
 A release is a tarball (an https URL and its sha256) or an OCI artifact on a registry, pinned by digest.

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/matta-kelly/monkeydo/engine"
 	"github.com/matta-kelly/monkeydo/node"
@@ -24,6 +25,7 @@ var name = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]+$`)
 // Lane is the packages lane on one node.
 type Lane struct {
 	Node node.Node
+	By   time.Time // when apt must be done, so the end of the tick never cuts it off: the zero time is no limit
 }
 
 func (Lane) Name() string { return "packages" }
@@ -82,7 +84,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 			return nil, nil, err
 		}
 		if !ok {
-			changes = append(changes, &change{n: l.Node, pkg: p, install: true, update: update})
+			changes = append(changes, &change{n: l.Node, by: l.By, pkg: p, install: true, update: update})
 			keep = append(keep, p)
 		} else if was[p] {
 			keep = append(keep, p)
@@ -95,7 +97,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 		if ok, err := installed(ctx, l.Node, p); err != nil {
 			return nil, nil, err
 		} else if ok {
-			changes = append(changes, &change{n: l.Node, pkg: p, install: false, update: update})
+			changes = append(changes, &change{n: l.Node, by: l.By, pkg: p, install: false, update: update})
 		}
 	}
 	return changes, keep, nil
@@ -113,6 +115,7 @@ func installed(ctx context.Context, n node.Node, p string) (bool, error) {
 
 type change struct {
 	n       node.Node
+	by      time.Time
 	pkg     string
 	install bool
 	update  *sync.Once // apt's lists are refreshed once a tick, before the first install
@@ -121,24 +124,58 @@ type change struct {
 func (c *change) Thing() string { return c.pkg }
 func (c *change) Owned() bool   { return c.install }
 
-func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
-	if c.install {
-		var uerr error
-		c.update.Do(func() { _, uerr = c.n.Run(ctx, "apt-get", "update", "-qq") })
-		if uerr != nil {
-			return nil, uerr
-		}
-		_, err := c.n.Run(ctx, "apt-get", "install", "-y", "-qq", "--no-install-recommends", c.pkg)
-		return func(ctx context.Context) error {
-			_, err := c.n.Run(ctx, "apt-get", "remove", "-y", "-qq", c.pkg)
-			return err
-		}, err
+// least is the shortest time apt is started with: with less left, the change waits for the next tick.
+const least = time.Minute
+
+// left is the time the tick has for apt.
+func (c *change) left() time.Duration {
+	if c.by.IsZero() {
+		return time.Hour
 	}
-	_, err := c.n.Run(ctx, "apt-get", "remove", "-y", "-qq", c.pkg)
-	return func(ctx context.Context) error {
-		_, err := c.n.Run(ctx, "apt-get", "install", "-y", "-qq", "--no-install-recommends", c.pkg)
-		return err
-	}, err
+	return time.Until(c.by)
+}
+
+// apt changes the node's packages. A dpkg that is ended in the middle can need a repair by hand, so it has all the time the
+// tick has.
+func (c *change) apt(ctx context.Context, args ...string) error {
+	_, err := c.n.Run(node.WithLimit(ctx, max(c.left(), least)), "apt-get", append(args, c.pkg)...)
+	return err
+}
+
+func (c *change) add(ctx context.Context) error {
+	return c.apt(ctx, "install", "-y", "-qq", "--no-install-recommends")
+}
+
+func (c *change) remove(ctx context.Context) error { return c.apt(ctx, "remove", "-y", "-qq") }
+
+func (c *change) wait() error {
+	if left := c.left(); left < least {
+		return engine.Deferred{Why: fmt.Sprintf("apt may need more than the %s the tick has left", max(left, 0).Round(time.Second))}
+	}
+	return nil
+}
+
+func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
+	if err := c.wait(); err != nil {
+		return nil, err
+	}
+	if !c.install {
+		return c.add, c.remove(ctx)
+	}
+	var uerr error
+	c.update.Do(func() { _, uerr = c.n.Run(ctx, "apt-get", "update", "-qq") })
+	if uerr != nil {
+		return nil, uerr
+	}
+	// the download changes no package, so the node's own limit may end it: apt keeps what it has, and goes on from there at
+	// the next tick
+	if _, err := c.n.Run(ctx, "apt-get", "install", "-y", "-qq", "--no-install-recommends", "--download-only", c.pkg); err != nil {
+		return nil, err
+	}
+	if err := c.wait(); err != nil {
+		return nil, err
+	}
+	return c.remove, c.add(ctx)
 }
 
 // Healthy reads dpkg again: an install left installed, a removal left removed.
