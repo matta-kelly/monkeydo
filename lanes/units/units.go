@@ -216,8 +216,10 @@ func (c *reset) Thing() string { return c.unit }
 func (c *reset) Owned() bool   { return false }
 
 func (c *reset) Fix(ctx context.Context) (engine.Undo, error) {
-	_, err := sd.System(c.n)(ctx, "reset-failed", c.unit)
-	return nil, err
+	if _, err := sd.System(c.n)(ctx, "reset-failed", c.unit); err != nil {
+		return nil, err
+	}
+	return engine.NoWayBack("the failed state of a unit with no file is only a record"), nil
 }
 
 func (c *reset) Healthy(ctx context.Context) error {

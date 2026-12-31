@@ -22,11 +22,18 @@ type Source struct {
 // Undo puts a change back: the thing as it was, live again.
 type Undo func(ctx context.Context) error
 
+// NoWayBack is the undo of a change that cannot be put back, and why. A change that needs it and fails is a rollback
+// that failed. A Fix that made its change and returned no undo is taken as one of these, so it is never a crash.
+func NoWayBack(why string) Undo {
+	return func(context.Context) error { return fmt.Errorf("there is no way back: %s", why) }
+}
+
 // A Change is one difference between git and the node.
 type Change interface {
 	// Thing names what it changes, as the log says it: a path, a package, an account.
 	Thing() string
-	// Fix makes the thing match git, and returns how to put it back.
+	// Fix makes the thing match git, and returns how to put it back (NoWayBack when nothing can). With an error, no undo
+	// means that nothing was changed.
 	Fix(ctx context.Context) (Undo, error)
 	// Healthy says whether the change took: the reload passed, the value reads back, the unit stays up.
 	Healthy(ctx context.Context) error
@@ -261,6 +268,9 @@ func fix(ctx context.Context, lane string, c Change, log io.Writer) (Undo, *Fail
 			}
 		}
 		return nil, f, nil
+	}
+	if undo == nil {
+		undo = NoWayBack("the change gave none")
 	}
 	return undo, nil, nil
 }

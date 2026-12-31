@@ -394,7 +394,7 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 		if err := c.l.link(c.r.Name, nil); err != nil {
 			return nil, err
 		}
-		return nil, os.RemoveAll(home)
+		return engine.NoWayBack("the release's folder is removed: git's line for it fetches it again"), os.RemoveAll(home)
 	}
 	want := map[string]string{}
 	for _, p := range c.r.Bins {

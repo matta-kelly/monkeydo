@@ -359,3 +359,39 @@ func TestAChangeThatIsNoDeployIsJudgedBetweenWhatIsBeforeAndAfterIt(t *testing.T
 		}
 	})
 }
+
+// oneWay is a change whose Fix gives the undo it is told to, and which does not take.
+type oneWay struct {
+	fakeChange
+	undo Undo
+}
+
+func (c *oneWay) Fix(context.Context) (Undo, error) { return c.undo, nil }
+
+type oneWayLane struct{ c *oneWay }
+
+func (oneWayLane) Name() string { return "units" }
+func (l oneWayLane) Plan(context.Context, Source, []string) ([]Change, []string, error) {
+	return []Change{l.c}, nil, nil
+}
+
+func TestAChangeWithNoWayBackThatDoesNotTakeIsARollbackThatFailedAndTheTickGoesOn(t *testing.T) {
+	for name, undo := range map[string]Undo{"none given": nil, "said": NoWayBack("the folder is gone")} {
+		c := &oneWay{fakeChange: fakeChange{thing: "old.service", healthyErr: errors.New("still failed")}, undo: undo}
+		after := &fakeChange{thing: "/etc/a", owned: true}
+		var log bytes.Buffer
+
+		res := Run(context.Background(), Source{}, []Lane{oneWayLane{c}, &fakeLane{name: "files", changes: []*fakeChange{after}}}, newRecord(t), &log)
+
+		f := res.Failed["units"]
+		if len(f) != 1 || f[0].Step != "rollback" || !strings.Contains(f[0].Reason, "still failed") || !strings.Contains(f[0].Reason, "no way back") {
+			t.Errorf("%s: %+v", name, f)
+		}
+		if undo != nil && !strings.Contains(f[0].Reason, "the folder is gone") {
+			t.Errorf("%s: the reason does not say why: %q", name, f[0].Reason)
+		}
+		if !after.fixed {
+			t.Errorf("%s: the tick stopped there", name)
+		}
+	}
+}
