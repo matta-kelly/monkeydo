@@ -29,7 +29,8 @@ type sd struct {
 	restartErr map[string]bool // each fails once: the restart that puts the old files back holds
 	result     string
 	journal    string
-	unit       string // what systemd says of a unit's file and time limits
+	unit       string            // what systemd says of a unit's file and time limits
+	stopErr    map[string]string // a unit whose stop fails, and the state it is then in
 }
 
 func (s *sd) fileOf(u string) string {
@@ -77,6 +78,10 @@ func (s *sd) do(line string, _ []byte) (string, error, bool) {
 		return s.unit, nil, true
 	case f[1] == "show" && f[3] == "Result":
 		return s.result, nil, true
+	case f[1] == "show" && f[3] == "ActiveState" && s.stopErr[f[5]] != "":
+		return s.stopErr[f[5]], nil, true
+	case (f[1] == "stop" || f[1] == "disable") && s.stopErr[f[len(f)-1]] != "":
+		return "", errors.New("Failed to stop " + f[len(f)-1]), true
 	case f[1] == "stop" || f[1] == "disable":
 		s.stopped = append(s.stopped, f[len(f)-1])
 		return "", nil, true
@@ -353,5 +358,100 @@ func TestAChangedJobIsNotJudgedByARun(t *testing.T) {
 
 	if data, _ := w.onBox("renovate.container"); !res.OK() || !strings.Contains(data, "Image=broken") {
 		t.Fatalf("ok %v, on box %q; log:\n%s", res.OK(), data, w.log.String())
+	}
+}
+
+func TestAnAppThatLeftGitAndDoesNotStopIsAFailureUntilItStops(t *testing.T) {
+	w := newWorld(t)
+	w.git("web.container", "[Container]\nImage=web:1\n")
+	w.git("old.container", "[Container]\nImage=old:1\n")
+	w.tick()
+	_ = os.Remove(filepath.Join(w.checkout, "nodes", "mutable", "n", "old.container"))
+	w.sd.stopErr = map[string]string{"old.service": "active"}
+	w.sd.started = map[string]bool{}
+
+	res := w.tick()
+
+	f := res.Failed["containers"]
+	if len(f) != 1 || !strings.HasSuffix(f[0].Thing, "old.container") || !strings.Contains(f[0].Reason, "Failed to stop old.service") {
+		t.Fatalf("%+v; log:\n%s", f, w.log.String())
+	}
+	if _, ok := w.onBox("old.container"); !ok || !w.sd.started["old.service"] {
+		t.Fatalf("not put back: its file is there %v, started %v", ok, w.sd.started)
+	}
+	if owned := strings.Join(w.rec.Owned("containers"), " "); !strings.Contains(owned, "old.container") {
+		t.Fatalf("monkeydo forgot it: the record owns %s", owned)
+	}
+
+	// the next tick tries again
+	w.sd.stopErr = nil
+	if res := w.tick(); !res.OK() {
+		t.Fatalf("%+v", res.Failed)
+	}
+	if _, ok := w.onBox("old.container"); ok || strings.Contains(strings.Join(w.rec.Owned("containers"), " "), "old.container") {
+		t.Fatal("still there after a stop that worked")
+	}
+}
+
+func TestAnAppThatLeftGitAndDoesNotRunIsRemovedWhateverItsStopSays(t *testing.T) {
+	for _, state := range []string{"inactive", "failed"} { // systemd has no such unit, or it ended failed
+		w := newWorld(t)
+		w.git("web.container", "[Container]\nImage=web:1\n")
+		w.git("old.container", "[Container]\nImage=old:1\n")
+		w.tick()
+		_ = os.Remove(filepath.Join(w.checkout, "nodes", "mutable", "n", "old.container"))
+		w.sd.stopErr = map[string]string{"old.service": state}
+		if res := w.tick(); !res.OK() {
+			t.Errorf("%s: %+v", state, res.Failed)
+		}
+		if _, ok := w.onBox("old.container"); ok {
+			t.Errorf("%s: its file is still there", state)
+		}
+	}
+}
+
+func TestAJobOrAStoppedUnitWhoseRemovalFailsIsNotStarted(t *testing.T) {
+	w := newWorld(t)
+	w.git("web.container", "[Container]\nImage=web:1\n")
+	w.git("sweep.container", "[Container]\nImage=sweep:1\n[Service]\nType=oneshot\n")
+	w.git("held.container", "[Container]\nImage=held:1\n")
+	w.git("units", "stop held.service the disk is out\n")
+	w.tick()
+	for _, f := range []string{"sweep.container", "held.container"} {
+		_ = os.Remove(filepath.Join(w.checkout, "nodes", "mutable", "n", f))
+	}
+	w.sd.stopErr = map[string]string{"sweep.service": "activating", "held.service": "deactivating"}
+	w.sd.started = map[string]bool{}
+	if res := w.tick(); len(res.Failed["containers"]) != 2 || len(w.sd.started) != 0 {
+		t.Fatalf("failed %+v, started %v", res.Failed, w.sd.started)
+	}
+}
+
+func TestAnAppThatDoesNotStopKeepsAllItsFiles(t *testing.T) {
+	w := kubeWorld(t)
+	w.git("web.container", "[Container]\nImage=web:1\n")
+	if res := w.tick(); !res.OK() {
+		t.Fatalf("%+v", res.Failed)
+	}
+	files := []string{"shop.kube", "shop.kube.d/node.conf", "shop.yaml"}
+	_ = os.RemoveAll(filepath.Join(w.checkout, "nodes", "mutable", "n", "apps"))
+	w.sd.stopErr = map[string]string{"shop.service": "active"}
+
+	if res := w.tick(); res.OK() {
+		t.Fatal("no failure")
+	}
+	for _, f := range files {
+		if _, ok := w.onBox(f); !ok {
+			t.Errorf("%s went, and the app runs", f)
+		}
+	}
+	w.sd.stopErr = nil
+	if res := w.tick(); !res.OK() {
+		t.Fatalf("%+v", res.Failed)
+	}
+	for _, f := range files {
+		if _, ok := w.onBox(f); ok {
+			t.Errorf("%s is still there", f)
+		}
 	}
 }

@@ -22,6 +22,7 @@ package containers
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -299,7 +300,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 			return nil, nil, err
 		}
 		if !there {
-			return l.retire(ctx, owned)
+			return l.retire(ctx, src, owned)
 		}
 	}
 	want, sc, owners, err := l.install(ctx, src)
@@ -326,13 +327,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	if err != nil {
 		return nil, nil, err
 	}
-	// a unit git declares stopped (units/stops.go) is written and never restarted or started: the stop is the units lane's
-	stopped := unitlane.StoppedSet(src)
-	scopeName := unitlane.Root
-	if l.Account != "" {
-		scopeName = l.Account
-	}
-	held := func(name string) bool { _, ok := stopped[scopeName+"/"+Unit(name)]; return ok }
+	held := l.held(src)
 
 	names := make([]string, 0, len(want))
 	for name := range want {
@@ -360,13 +355,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	// app: any other file git lacks is removed first
 	leaves := map[string][]engine.Change{}
 	var gone []string
-	sort.Slice(have, func(i, j int) bool {
-		a, b := dropIn(have[i]) || data(have[i]), dropIn(have[j]) || data(have[j])
-		if a != b {
-			return b // a unit's own file leaves before its drop-ins and its YAML
-		}
-		return have[i] < have[j]
-	})
+	unitFirst(have)
 	for _, name := range have {
 		if _, ok := want[name]; ok {
 			continue
@@ -381,13 +370,9 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 			gone = append(gone, name)
 			continue
 		}
-		file, _, err := sc.read(ctx, name)
-		if err != nil {
-			return nil, nil, err
-		}
-		leaves[app] = append(leaves[app], &change{sc: sc, file: name, job: units.Job(file), held: held(name)})
+		leaves[app] = append(leaves[app], &change{sc: sc, file: name, held: held(name)})
 	}
-	changes := l.removals(sc, gone, want)
+	changes := l.removals(sc, gone, want, held)
 
 	var paths []string
 	moved := map[string]bool{}
@@ -490,7 +475,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	// what moves for no unit that restarts is written, and nothing is restarted for it
 	for _, name := range names {
 		if moved[name] && !handled[name] {
-			changes = append(changes, &change{sc: sc, file: name, keep: true, data: want[name], app: owner(owners, name), held: held(name)})
+			changes = append(changes, &change{sc: sc, file: name, keep: true, data: want[name], app: owner(owners, name)})
 		}
 	}
 	changes = append(changes, groups...)
@@ -505,18 +490,41 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	return changes, paths, nil
 }
 
-// removals are the changes that remove each file the scope has and want lacks, in name order.
-func (l Lane) removals(sc scope, have []string, want map[string][]byte) []engine.Change {
+// held is whether git declares the unit of a file stopped (units/stops.go): it is written, and never restarted or started,
+// since the stop is the units lane's.
+func (l Lane) held(src engine.Source) func(file string) bool {
+	stopped := unitlane.StoppedSet(src)
+	scope := unitlane.Root
+	if l.Account != "" {
+		scope = l.Account
+	}
+	return func(file string) bool { _, ok := stopped[scope+"/"+Unit(file)]; return ok }
+}
+
+// unitFirst sorts files so that a unit's own file leaves before its drop-ins and its YAML, each in name order.
+func unitFirst(files []string) {
+	sort.Slice(files, func(i, j int) bool {
+		a, b := dropIn(files[i]) || data(files[i]), dropIn(files[j]) || data(files[j])
+		if a != b {
+			return b
+		}
+		return files[i] < files[j]
+	})
+}
+
+// removals are the changes that remove each file the scope has and want lacks, each unit's own file first.
+func (l Lane) removals(sc scope, have []string, want map[string][]byte, held func(string) bool) []engine.Change {
 	var gone []string
 	for _, name := range have {
 		if _, ok := want[name]; !ok {
 			gone = append(gone, name)
 		}
 	}
-	sort.Strings(gone)
+	unitFirst(gone)
+	stays := map[string]string{}
 	var changes []engine.Change
 	for _, name := range gone {
-		changes = append(changes, &change{sc: sc, file: name, keep: false})
+		changes = append(changes, &change{sc: sc, file: name, held: held(name), stays: stays})
 	}
 	return changes
 }
@@ -524,7 +532,7 @@ func (l Lane) removals(sc scope, have []string, want map[string][]byte) []engine
 // retire is the plan for an account whose folder left git: git wants nothing in its folder, so each file there is
 // stopped and removed as any file git lacks is. The ErrNothingToInstall guard is for a folder git still has; a folder that
 // is gone is the declaration that the account runs no Quadlet. An account not on the node keeps what it owned.
-func (l Lane) retire(ctx context.Context, owned []string) ([]engine.Change, []string, error) {
+func (l Lane) retire(ctx context.Context, src engine.Source, owned []string) ([]engine.Change, []string, error) {
 	sc, err := l.scope(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -536,7 +544,7 @@ func (l Lane) retire(ctx context.Context, owned []string) ([]engine.Change, []st
 	if err != nil {
 		return nil, nil, err
 	}
-	return l.removals(sc, have, nil), nil, nil
+	return l.removals(sc, have, nil, l.held(src)), nil, nil
 }
 
 // uses are the files that moved this tick and that a unit's file names: a container's Image= a build, or a .kube's
@@ -549,6 +557,17 @@ func uses(file []byte, moved map[string]bool) []string {
 			continue
 		}
 		if (key == "Image" && strings.HasSuffix(v, ".build")) || ((key == "Yaml" || key == "ConfigMap") && data(v)) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// plays are the YAML files a .kube names.
+func plays(file []byte) []string {
+	var out []string
+	for _, line := range strings.Split(string(file), "\n") {
+		if key, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok && (key == "Yaml" || key == "ConfigMap") && data(v) {
 			out = append(out, v)
 		}
 	}
@@ -647,9 +666,10 @@ type change struct {
 	file string
 	keep bool
 	data []byte
-	job  bool // its unit is a job, which its timer starts: never restarted here
 	app  *engine.AppRef
-	held bool // its unit is declared stopped: it is written, never restarted
+	held bool // its unit is declared stopped: it is never started here
+	// stays is shared by the removals of a tick: each file of a unit that did not stop, and that unit. It keeps all its files
+	stays map[string]string
 }
 
 func (c *change) Thing() string              { return c.sc.path(c.file) }
@@ -675,31 +695,45 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 			if err := c.reload(ctx); err != nil {
 				return err
 			}
-			if restarted[filepath.Ext(base(c.file))] && !dropIn(c.file) && !c.job && !c.held {
+			// a removal stopped the unit: it runs again, unless its timer starts it or git declares it stopped
+			if !c.keep && restarted[filepath.Ext(c.file)] && !dropIn(c.file) && !units.Job(before) && !c.held {
 				return units.Start(ctx, c.sc.ctl(), u)
 			}
 			return nil
 		}
+		var stopped error
 		if !dropIn(c.file) && !data(c.file) {
-			_ = units.Stop(ctx, c.sc.ctl(), u)
+			stopped = units.Stop(ctx, c.sc.ctl(), u)
 		}
 		// a drop-in's write makes its folder again: a removal takes the folder last, so the undo finds it gone
 		if err := c.sc.remove(ctx, c.file); err != nil {
-			return err
+			return errors.Join(stopped, err)
 		}
-		return c.reload(ctx)
+		return errors.Join(stopped, c.reload(ctx))
 	}
 	if !c.keep && (dropIn(c.file) || data(c.file)) {
 		// a drop-in or a .kube's YAML that goes leaves its unit to its file: the file goes too, or changes, in the
 		// same tick
+		if unit := cmp.Or(c.stays[c.file], c.stays[base(c.file)]); unit != "" {
+			return nil, fmt.Errorf("%s still runs and may need it", unit)
+		}
 		if err := c.sc.remove(ctx, c.file); err != nil {
 			return undo, err
 		}
 		return undo, c.reload(ctx)
 	}
 	if !c.keep {
-		// a unit whose file goes keeps running after a reload, so it is stopped first
-		_, _ = c.sc.ctl()(ctx, units.Disable, "--now", u)
+		// a unit whose file goes keeps running after a reload, so it is stopped first. One that does not stop keeps its
+		// file, so the next tick finds it and tries again: a file that went would leave it running with nobody to know
+		if err := units.Stop(ctx, c.sc.ctl(), u); err != nil {
+			if c.stays != nil {
+				c.stays[c.file] = u
+				for _, file := range plays(before) {
+					c.stays[file] = u
+				}
+			}
+			return undo, err
+		}
 		if err := c.sc.remove(ctx, c.file); err != nil {
 			return undo, err
 		}

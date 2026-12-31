@@ -204,6 +204,8 @@ to the account's `~/.config/containers/systemd`, in its own systemd.
   was, and the next tick takes the change again
 - a release that did not fetch holds back only its own app, which stays at the version it runs
 - an app with a unit that git declares stopped is deployed when the stop ends
+- a unit that leaves git is stopped, and then its files go. One that does not stop keeps them all: the change fails, the
+  unit is started again, and the next tick tries again
 - an app is in one scope: the system's, or one account's
 - each app file runs in its own user namespace: its drop-in must set `UserNS=auto`, and an app file that sets `UserNS`
   is refused, in `check` and on the node

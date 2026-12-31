@@ -80,9 +80,17 @@ func Start(ctx context.Context, ctl Ctl, unit string) error {
 	return err
 }
 
-// Stop stops unit, and waits as long as its stop may take.
+// Stop stops unit, and waits as long as its stop may take. An error is a unit that may still run: one that systemd does not
+// have, or that ended failed, does not.
 func Stop(ctx context.Context, ctl Ctl, unit string) error {
 	_, err := ctl(stopping(ctx, ctl, unit), stop, unit)
+	if err == nil {
+		return nil
+	}
+	state, serr := ctl(ctx, Show, "-p", "ActiveState", "--value", unit)
+	if state = strings.TrimSpace(state); serr == nil && (state == "inactive" || state == "failed") {
+		return nil
+	}
 	return err
 }
 

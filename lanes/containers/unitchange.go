@@ -146,15 +146,15 @@ func (c *unitChange) Fix(ctx context.Context) (engine.Undo, error) {
 	var left []engine.Undo
 	undo := func(ctx context.Context) error {
 		existed := func(r run) bool { return c.back[r.file].had || !c.moved(r.file) }
+		var errs []error
 		for _, r := range c.runs {
 			if !existed(r) {
-				_ = units.Stop(ctx, c.sc.ctl(), Unit(r.file))
+				errs = append(errs, units.Stop(ctx, c.sc.ctl(), Unit(r.file)))
 			}
 		}
 		if err := c.putBack(ctx); err != nil {
-			return err
+			return errors.Join(append(errs, err)...)
 		}
-		var errs []error
 		// a unit's file left first and its drop-ins and YAML after it, so in reverse they are back before it starts
 		for i := len(left) - 1; i >= 0; i-- {
 			errs = append(errs, left[i](ctx))
