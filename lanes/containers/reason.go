@@ -26,11 +26,12 @@ const (
 )
 
 var (
-	// bookkeeping: what systemd and Podman say about the unit, and the lines of its stack traces, not what broke
+	// bookkeeping: what systemd and Podman say about the unit, and the lines of its stack traces, not what broke. An app
+	// may log its errors in the shape Podman does (time= level=error msg=): Podman's name a container or a pod by its ID
 	bookkeeping = regexp.MustCompile(`^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d[.\d]* [-+]\d{4} \S+ m=\+[\d.]+ (container|pod|image|volume|network|system) \S+ |` +
 		`(Starting|Started|Stopping|Stopped|Stop|Failed to start|Failed with result|Main process exited|Killing process|Job for) |` +
 		`\S+\.service: |(Pods|Containers|Secrets|Volumes) (stopped|removed):|[0-9a-f]{12,64}$|` +
-		`time="[^"]+" level=(warning|info) |.*/sys/fs/cgroup/|Error: waiting for sd-notify proxy|\s+at\s|\s*File "|Traceback|goroutine \d+|\s*$)`)
+		`time="[^"]+" level=(warning|info) |time="[^"]+" level=error msg=.*\b(container|pod)( with ID)? [0-9a-f]{64}\b|.*/sys/fs/cgroup/|Error: waiting for sd-notify proxy|\s+at\s|\s*File "|Traceback|goroutine \d+|\s*$)`)
 	// a line that says something failed
 	failing = regexp.MustCompile(`(?i)\b(error|fatal|panic|exception|failed|failure|cannot|can't|could not|refused|denied|unable|no such|not found|traceback|killed|oom)\b`)
 )

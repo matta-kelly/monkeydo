@@ -483,3 +483,16 @@ func TestSystemdsCgroupNoticesAreNotWhatBroke(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+func TestPodmansOwnErrorsAreNotWhatBroke(t *testing.T) {
+	// the self-test on a node, 2026-12-30: Podman's error about its own bookkeeping took the place of the app's line
+	const podman = `time="2026-12-30T04:38:01-08:00" level=error msg="Checking whether service of container 68397a232ee5182c8d7c5b5ccd6fe2b9c47a7aada4bccbdaf0f35e24c8ec2ca5 can be stopped: no container with ID 68397a232ee5182c8d7c5b5ccd6fe2b9c47a7aada4bccbdaf0f35e24c8ec2ca5 found in database: no such container"`
+	if got := pick([]string{"ERROR: v2 cannot bind port 8080", podman}); got != "ERROR: v2 cannot bind port 8080" {
+		t.Errorf("%q", got)
+	}
+	// an app may log in the same shape: its errors are what broke
+	const app = `time="2026-12-30T04:38:01-08:00" level=error msg="cannot open the database"`
+	if got := pick([]string{app, podman}); got != app {
+		t.Errorf("the app's own error: %q", got)
+	}
+}
