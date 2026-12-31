@@ -127,28 +127,37 @@ func liveVerb(args []string, stdout, stderr io.Writer, open func() (live.Live, e
 	return answer(stdout, stderr, *asJSON, out, err)
 }
 
-// answer prints a verb's answer, or its error with the outcome, and is its exit status.
+// answer prints a verb's answer, or its error with the outcome, and is its exit status. An answer that could not be
+// written is a failure, whatever the verb did: the caller has none.
 func answer(stdout, stderr io.Writer, asJSON bool, out any, err error) int {
+	code, werr := write(stdout, stderr, asJSON, out, err)
+	if werr != nil {
+		fmt.Fprintf(stderr, "monkeydo: failed: the answer could not be written: %v\n", werr)
+		return 1
+	}
+	return code
+}
+
+// write writes the answer, and is the exit status it stands for.
+func write(stdout, stderr io.Writer, asJSON bool, out any, err error) (int, error) {
 	if err != nil {
 		var e *live.Error
 		if !errors.As(err, &e) {
 			e = &live.Error{Outcome: "failed", Reason: err.Error()}
 		}
 		if asJSON {
-			_ = json.NewEncoder(stdout).Encode(e)
-		} else {
-			fmt.Fprintf(stderr, "monkeydo: %s: %s\n", e.Outcome, e.Reason)
+			return 1, json.NewEncoder(stdout).Encode(e)
 		}
-		return 1
+		_, err := fmt.Fprintf(stderr, "monkeydo: %s: %s\n", e.Outcome, e.Reason)
+		return 1, err
 	}
 	if asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(out)
-	} else {
-		fmt.Fprint(stdout, live.Text(out))
+		return 0, enc.Encode(out)
 	}
-	return 0
+	_, werr := fmt.Fprint(stdout, live.Text(out))
+	return 0, werr
 }
 
 // openNode is the machine this runs on.

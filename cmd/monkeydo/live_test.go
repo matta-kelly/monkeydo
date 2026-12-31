@@ -55,3 +55,22 @@ func TestHelpIsTheOneListOfVerbs(t *testing.T) {
 		}
 	}
 }
+
+// full is an output with no room, such as a pipe whose reader is gone.
+type full struct{}
+
+func (full) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+func TestAnAnswerThatCannotBeWrittenIsNoSuccess(t *testing.T) {
+	for _, asJSON := range []bool{false, true} {
+		var errOut bytes.Buffer
+		if code := answer(full{}, &errOut, asJSON, live.Acted{Outcome: "updated"}, nil); code != 1 || !strings.Contains(errOut.String(), "no space left on device") {
+			t.Errorf("json %v: exit %d, %q; want 1 and why", asJSON, code, errOut.String())
+		}
+	}
+	// a verb that failed says so on its other output too, when its JSON cannot be written
+	var errOut bytes.Buffer
+	if code := answer(full{}, &errOut, true, nil, errors.New("x")); code != 1 || !strings.Contains(errOut.String(), "no space left on device") {
+		t.Errorf("a failure: exit %d, %q", code, errOut.String())
+	}
+}
