@@ -44,7 +44,7 @@ func Stage(ctx context.Context, src engine.Source, n node.Node, blobs string, na
 	}
 	l := Lane{Node: n, Blobs: blobs}.paths()
 	for _, r := range pins {
-		c := &change{l: l, r: r, keep: true}
+		c := &change{downloads: &share{}, l: l, r: r, keep: true}
 		if _, err := c.Fix(ctx); err != nil {
 			return fmt.Errorf("%s %s: %v", r.Name, r.Version, err)
 		}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/matta-kelly/monkeydo/engine"
+	"github.com/matta-kelly/monkeydo/lanes/releases"
 	"github.com/matta-kelly/monkeydo/units"
 )
 
@@ -64,6 +65,16 @@ func TickBudget(src engine.Source, start time.Time) *Budget {
 		return &Budget{}
 	}
 	return &Budget{Deadline: start.Add(limit - Reserve)}
+}
+
+// Downloads is the time the tick has for the downloads of the releases lane: a third of its limit from the first, and none
+// after two thirds of it, however long the lanes before took. The rest is for the restarts, which need the most.
+func Downloads(src engine.Source, start time.Time) releases.Time {
+	limit := tickLimit(src)
+	if limit == 0 {
+		return releases.Time{}
+	}
+	return releases.Time{Total: limit / 3, By: start.Add(limit * 2 / 3)}
 }
 
 // unitChange writes the files of a unit, or of an app, and restarts each unit they move, once.

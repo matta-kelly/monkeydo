@@ -77,3 +77,11 @@ func TestTheTickLimitIsReadFromTheCheckoutsUnit(t *testing.T) {
 		t.Fatalf("a unit with no limit: %s", got)
 	}
 }
+
+func TestTheDownloadsHaveAThirdOfTheTickAndEndByTwoThirds(t *testing.T) {
+	start := time.Now()
+	src := engine.Source{Checkout: t.TempDir(), Node: "mutable/n"} // no unit file: 300 seconds
+	if got := Downloads(src, start); got.Total != 100*time.Second || !got.By.Equal(start.Add(200*time.Second)) {
+		t.Fatalf("%+v", got)
+	}
+}

@@ -66,6 +66,7 @@ type Lane struct {
 	HTTP     *http.Client // default: a client with a five-minute limit
 	Scheme   string       // the registry's scheme, default https (a test's registry may be plain http)
 	Apps     []string     // the releases that run as apps: the lane fetches one, and the containers lane makes it current
+	Time     Time         // the tick's time for downloads: none is no limit but the client's
 	Blobs    string       // a store of fetched blobs (an OCI image layout) to read each blob from in place of the network
 }
 
@@ -286,16 +287,24 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 	}
 	var changes []engine.Change
 	var names []string
+	downloads := &share{time: l.Time}
 	listed := map[string]bool{}
 	for _, r := range want {
 		listed[r.Name] = true
 		names = append(names, r.Name)
 		if slices.Contains(l.Apps, r.Name) {
 			if !Staged(l.Node, r) || !l.linked(r) {
-				changes = append(changes, &change{l: l, r: r, keep: true, app: true})
+				changes = append(changes, &change{l: l, r: r, keep: true, app: true, downloads: downloads})
+				if !Staged(l.Node, r) {
+					downloads.left++
+				}
 			}
 		} else if !l.installed(r) {
-			changes = append(changes, &change{l: l, r: r, keep: true, fresh: !l.fetched(r)})
+			fresh := !l.fetched(r)
+			changes = append(changes, &change{l: l, r: r, keep: true, fresh: fresh, downloads: downloads})
+			if fresh {
+				downloads.left++
+			}
 		}
 	}
 	for _, name := range owned {
@@ -344,6 +353,8 @@ type change struct {
 	fresh bool
 	// app: the release runs as an app, so the lane only fetches it. It is current when its units run it (MakeCurrent)
 	app bool
+	// downloads is shared by the changes of a tick: each takes its part of the time
+	downloads *share
 }
 
 // Staged is whether the version r pins is on the node, from r's digest, current or not.
@@ -490,13 +501,21 @@ func (c *change) fetch(ctx context.Context, home, dir string) error {
 	if err := os.Mkdir(root, 0o755); err != nil {
 		return err
 	}
+	dctx, done, err := c.downloads.take(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	var prov Provenance
 	if c.r.artifact() {
-		prov, err = c.l.fetchArtifact(ctx, c.r, got)
+		prov, err = c.l.fetchArtifact(dctx, c.r, got)
 	} else {
-		err = c.l.fetchTarball(ctx, c.r, got)
+		err = c.l.fetchTarball(dctx, c.r, got)
 	}
 	if err != nil {
+		if dctx.Err() != nil {
+			return context.Cause(dctx)
+		}
 		return err
 	}
 	files, err := os.ReadDir(got)

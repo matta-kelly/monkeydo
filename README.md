@@ -375,6 +375,11 @@ refuses the scope with this line:
 The drop-in's longer start does not help here: it keeps the unit's verdict ahead of the unit's own timeout, but the
 tick's limit is nearer.
 
+**The downloads leave time for the rest.** All the downloads of the releases lane together get a third of the limit (100
+seconds today), and none runs after two thirds of it. Each gets an equal part of what is left, so one that hangs does not
+stop the others: it fails and is tried again at the next tick. A download the tick has no time to begin is left for the
+next tick.
+
 **A unit that does not fit waits.** The containers lane gets the tick's limit less 30 seconds (for the git fetch before
 it, and the units lane, record and events after it). Before it writes a unit's files, it asks whether the unit can start
 in the time left: a gated pod's start timeout plus the stop after it, or about 30 seconds for any other unit. An app of
