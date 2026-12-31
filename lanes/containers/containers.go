@@ -32,7 +32,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/matta-kelly/monkeydo/engine"
 	"github.com/matta-kelly/monkeydo/lanes/releases"
@@ -287,23 +286,6 @@ func (l Lane) Gaps(ctx context.Context, src engine.Source) ([]string, error) {
 		return nil, err
 	}
 	return gaps(want, owners, tickLimit(src))
-}
-
-// RestartLimit is how long a restart of unit may run before monkeydo ends it: a gated .kube's unit is READY only when its
-// pod is healthy, which takes as long as its probe needs to fail. 0 is the node's own limit, for a unit that has no gate.
-func (l Lane) RestartLimit(ctx context.Context, src engine.Source, unit string) time.Duration {
-	want, _, _, err := l.install(ctx, src)
-	if err != nil {
-		return 0
-	}
-	for _, file := range kubes(want) {
-		if Unit(file) == unit {
-			if g, err := gateOf(want, file); err == nil && g.Gated() {
-				return g.Limit()
-			}
-		}
-	}
-	return 0
 }
 
 // Plan proves the render, then names each file to remove, then each to write, builds first and containers last, then
@@ -635,9 +617,9 @@ func runGenerator(ctx context.Context, n node.Node, gen string, user bool, want 
 }
 
 func (l Lane) neverStarted(ctx context.Context, sc scope, u string) bool {
-	load, _ := sc.ctl()(ctx, "show", "-p", "LoadState", "--value", u)
-	active, _ := sc.ctl()(ctx, "is-active", u)
-	entered, _ := sc.ctl()(ctx, "show", "-p", "ActiveEnterTimestampMonotonic", "--value", u)
+	load, _ := sc.ctl()(ctx, units.Show, "-p", "LoadState", "--value", u)
+	active, _ := sc.ctl()(ctx, units.IsActive, u)
+	entered, _ := sc.ctl()(ctx, units.Show, "-p", "ActiveEnterTimestampMonotonic", "--value", u)
 	return strings.TrimSpace(load) == "loaded" && strings.TrimSpace(active) == "inactive" && strings.TrimSpace(entered) == "0"
 }
 
@@ -675,7 +657,7 @@ func (c *change) App() (engine.AppRef, bool) { return appRef(c.app) }
 func (c *change) Owned() bool                { return c.keep }
 
 func (c *change) reload(ctx context.Context) error {
-	_, err := c.sc.ctl()(ctx, "daemon-reload")
+	_, err := c.sc.ctl()(ctx, units.DaemonReload)
 	return err
 }
 
@@ -694,13 +676,12 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 				return err
 			}
 			if restarted[filepath.Ext(base(c.file))] && !dropIn(c.file) && !c.job && !c.held {
-				_, err := c.sc.ctl()(ctx, "restart", u)
-				return err
+				return units.Start(ctx, c.sc.ctl(), u)
 			}
 			return nil
 		}
 		if !dropIn(c.file) && !data(c.file) {
-			_, _ = c.sc.ctl()(ctx, "stop", u)
+			_ = units.Stop(ctx, c.sc.ctl(), u)
 		}
 		// a drop-in's write makes its folder again: a removal takes the folder last, so the undo finds it gone
 		if err := c.sc.remove(ctx, c.file); err != nil {
@@ -718,7 +699,7 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 	}
 	if !c.keep {
 		// a unit whose file goes keeps running after a reload, so it is stopped first
-		_, _ = c.sc.ctl()(ctx, "disable", "--now", u)
+		_, _ = c.sc.ctl()(ctx, units.Disable, "--now", u)
 		if err := c.sc.remove(ctx, c.file); err != nil {
 			return undo, err
 		}
@@ -726,7 +707,7 @@ func (c *change) Fix(ctx context.Context) (engine.Undo, error) {
 			return undo, err
 		}
 		// a unit that did not stop cleanly is kept as failed with no file; that record is of a unit git no longer has
-		_, _ = c.sc.ctl()(ctx, "reset-failed", u)
+		_, _ = c.sc.ctl()(ctx, units.ResetFailed, u)
 		return undo, nil
 	}
 	if err := c.sc.write(ctx, c.file, c.data); err != nil {
@@ -761,7 +742,7 @@ func (s *start) Thing() string              { return s.sc.path(s.file) }
 func (s *start) App() (engine.AppRef, bool) { return appRef(s.app) }
 func (s *start) Owned() bool                { return true }
 func (s *start) Fix(ctx context.Context) (engine.Undo, error) {
-	_, err := s.sc.ctl()(ctx, "start", "--no-block", Unit(s.file))
+	_, err := s.sc.ctl()(ctx, units.StartNoWait, Unit(s.file))
 	return func(context.Context) error { return nil }, err
 }
 func (s *start) Healthy(context.Context) error { return nil }

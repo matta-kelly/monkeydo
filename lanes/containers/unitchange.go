@@ -133,7 +133,7 @@ func (c *unitChange) names() []string {
 }
 
 func (c *unitChange) reload(ctx context.Context) error {
-	_, err := c.sc.ctl()(ctx, "daemon-reload")
+	_, err := c.sc.ctl()(ctx, units.DaemonReload)
 	return err
 }
 
@@ -148,7 +148,7 @@ func (c *unitChange) Fix(ctx context.Context) (engine.Undo, error) {
 		existed := func(r run) bool { return c.back[r.file].had || !c.moved(r.file) }
 		for _, r := range c.runs {
 			if !existed(r) {
-				_, _ = c.sc.ctl()(ctx, "stop", Unit(r.file))
+				_ = units.Stop(ctx, c.sc.ctl(), Unit(r.file))
 			}
 		}
 		if err := c.putBack(ctx); err != nil {
@@ -161,7 +161,7 @@ func (c *unitChange) Fix(ctx context.Context) (engine.Undo, error) {
 		}
 		for _, r := range c.runs {
 			if existed(r) {
-				_, err := c.sc.ctl()(ctx, "restart", Unit(r.file))
+				_, err := units.Restart(ctx, c.sc.ctl(), Unit(r.file))
 				errs = append(errs, err)
 			}
 		}

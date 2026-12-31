@@ -228,7 +228,7 @@ func quadlet(file string) bool {
 
 // show fills a unit's state from its systemd.
 func (l Live) show(ctx context.Context, scope string, u *Unit) error {
-	out, err := l.ctl(scope)(ctx, "show", "-p", "LoadState,ActiveState,SubState,Result,NRestarts,StateChangeTimestamp", u.Unit)
+	out, err := l.ctl(scope)(ctx, units.Show, "-p", "LoadState,ActiveState,SubState,Result,NRestarts,StateChangeTimestamp", u.Unit)
 	if err != nil {
 		return fmt.Errorf("systemctl show %s: %v", u.Unit, err)
 	}

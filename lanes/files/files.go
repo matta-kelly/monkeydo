@@ -217,10 +217,10 @@ func (c *change) live(ctx context.Context, present bool) error {
 		if _, err := c.n.Run(ctx, "sshd", "-t"); err != nil {
 			return err
 		}
-		_, err := c.n.Run(ctx, "systemctl", "reload", "ssh")
+		_, err := units.System(c.n)(ctx, units.Reload, "ssh")
 		return err
 	case strings.HasPrefix(c.path, systemdDir):
-		if _, err := c.n.Run(ctx, "systemctl", "daemon-reload"); err != nil {
+		if _, err := units.System(c.n)(ctx, units.DaemonReload); err != nil {
 			return err
 		}
 		unit := restartable(c.path)
@@ -228,7 +228,7 @@ func (c *change) live(ctx context.Context, present bool) error {
 			return nil
 		}
 		ctl := units.System(c.n)
-		if _, err := ctl(ctx, "is-active", "--quiet", unit); err != nil {
+		if _, err := ctl(ctx, units.IsActive, "--quiet", unit); err != nil {
 			return nil // not running: the units lane starts it, if git lists it
 		}
 		base, err := units.Restart(ctx, ctl, unit)

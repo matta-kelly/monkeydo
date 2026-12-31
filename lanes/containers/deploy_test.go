@@ -48,8 +48,10 @@ type box struct {
 }
 
 func (b *box) do(line string, _ []byte) (string, error, bool) {
-	if unit, ok := strings.CutPrefix(line, "systemctl restart "); ok {
-		return b.restart(strings.TrimSuffix(unit, ".service"))
+	for _, verb := range []string{"systemctl restart ", "systemctl start "} {
+		if unit, ok := strings.CutPrefix(line, verb); ok {
+			return b.restart(strings.TrimSuffix(unit, ".service"))
+		}
 	}
 	switch {
 	case strings.Contains(line, "is-failed"):

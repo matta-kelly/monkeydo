@@ -153,7 +153,7 @@ func TestAStartTimeoutIsSetFromTheProbeWhenSystemdsDefaultIsShort(t *testing.T) 
 	if err := timeouts(short, nil); err != nil || len(short) != 3 {
 		t.Fatalf("a short probe wrote %v files, err %v", len(short), err)
 	}
-	if g, _ := gateOf(short, "app.kube"); g.Start != 78*time.Second || g.Limit() != 78*time.Second+settleLimit {
+	if g, _ := gateOf(short, "app.kube"); g.Start != 78*time.Second || g.Limit() != 78*time.Second+units.Grace {
 		t.Fatalf("start %s, limit %s", g.Start, g.Limit())
 	}
 
@@ -178,7 +178,7 @@ func TestAStartTimeoutOfGitIsLeftAndSaidWhenItIsShorterThanTheProbe(t *testing.T
 	if len(lines) != 1 || !strings.HasPrefix(lines[0], "hearsay-bay: TimeoutStartSec is 900s, shorter than its probe needs (1960s: initialDelaySeconds + failureThreshold x (periodSeconds + timeoutSeconds) + 30s)") {
 		t.Fatalf("lines %q", lines)
 	}
-	if g, _ := gateOf(short, "app.kube"); g.Limit() != 900*time.Second+settleLimit {
+	if g, _ := gateOf(short, "app.kube"); g.Limit() != 900*time.Second+units.Grace {
 		t.Fatalf("the restart is given the unit's own start and 15s: %s", g.Limit())
 	}
 	long := render(bayYaml, map[string]string{"app.kube.d/node.conf": "[Service]\nTimeoutStartSec=1h\n"})
@@ -192,18 +192,18 @@ func TestAStartTimeoutOfGitIsLeftAndSaidWhenItIsShorterThanTheProbe(t *testing.T
 	if lines, _ := gaps(none, nil, 0); len(lines) != 0 {
 		t.Fatalf("no timeout says nothing: %q", lines)
 	}
-	if g, _ := gateOf(none, "app.kube"); g.Start != 0 || g.Limit() != 1960*time.Second+settleLimit {
+	if g, _ := gateOf(none, "app.kube"); g.Start != 0 || g.Limit() != 1960*time.Second+units.Grace {
 		t.Fatalf("a unit with no timeout is given what its probe needs: %s", g.Limit())
 	}
 }
 
 func TestSystemdTimeSpans(t *testing.T) {
 	for in, want := range map[string]time.Duration{"90": 90 * time.Second, "5min": 5 * time.Minute, "1h 30s": time.Hour + 30*time.Second, "infinity": 0, "250ms": 250 * time.Millisecond} {
-		if got, err := systemdTime(in); err != nil || got != want {
+		if got, err := units.Span(in); err != nil || got != want {
 			t.Errorf("%q is %s, err %v; want %s", in, got, err, want)
 		}
 	}
-	if _, err := systemdTime("soon"); err == nil {
+	if _, err := units.Span("soon"); err == nil {
 		t.Error("soon is a time span")
 	}
 }

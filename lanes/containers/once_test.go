@@ -141,3 +141,23 @@ func TestTheFirstUnitOfATickAlwaysRunsAndANoLimitBudgetNeverLeavesOne(t *testing
 		t.Fatal("no budget left a unit")
 	}
 }
+
+func TestASlowAppThatIsPutBackIsGivenItsTimeToComeUp(t *testing.T) {
+	w := gatedWorld(t, sysmanticYaml)
+	w.tickWith(Lane{})
+	// a start takes 70 seconds, within the app's own 78
+	w.sd.n.Takes = map[string]time.Duration{"systemctl restart shop.service": 70 * time.Second}
+	w.sd.unit = "SourcePath=/etc/containers/systemd/shop.kube\nTimeoutStartUSec=1min 18s"
+	w.release("shop", "shop.yaml", strings.Replace(sysmanticYaml, "sst:1", "sst:2", 1))
+	if res := w.tickWith(Lane{}); !res.OK() {
+		t.Fatalf("a slow start within its time: %+v", res.Failed)
+	}
+
+	w.sd.restartErr = map[string]bool{"shop.service": true}
+	w.release("shop", "shop.yaml", strings.Replace(sysmanticYaml, "sst:1", "sst:3", 1))
+	res := w.tickWith(Lane{})
+
+	if f := res.Failed["containers"]; len(f) != 1 || f[0].Step != "healthy" || strings.Contains(w.log.String(), "COULD NOT ROLL BACK") {
+		t.Fatalf("%+v; log:\n%s", f, w.log.String())
+	}
+}

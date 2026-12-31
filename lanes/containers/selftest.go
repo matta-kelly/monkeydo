@@ -411,7 +411,7 @@ func (t *selfTest) onNode(file string) string {
 }
 
 func (t *selfTest) active(unit string) bool {
-	_, err := units.Account(t.n, t.acct.Name)(t.ctx, "is-active", "--quiet", unit)
+	_, err := units.Account(t.n, t.acct.Name)(t.ctx, units.IsActive, "--quiet", unit)
 	return err == nil
 }
 
@@ -436,7 +436,7 @@ func (t *selfTest) podman(args ...string) (string, error) {
 
 // show is a property of a unit of the account's systemd.
 func (t *selfTest) show(unit, prop string) string {
-	out, _ := units.Account(t.n, t.acct.Name)(t.ctx, "show", "-p", prop, "--value", unit)
+	out, _ := units.Account(t.n, t.acct.Name)(t.ctx, units.Show, "-p", prop, "--value", unit)
 	return strings.TrimSpace(out)
 }
 

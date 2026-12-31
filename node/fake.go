@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Fake is a node for tests: real files under Root, and commands that are written down and answered from Answers.
@@ -17,6 +18,9 @@ type Fake struct {
 	// Do, when set, answers a command first: handled false hands it on to Fails and Answers. A test uses it for a
 	// machine whose answers change, such as dpkg after an install.
 	Do func(line string, stdin []byte) (out string, err error, handled bool)
+	// Takes is how long a command line takes, with no wait: one that passes its time limit fails as a Real node's does,
+	// and what it asked for still happens, as systemd goes on with a start whose systemctl was ended.
+	Takes map[string]time.Duration
 
 	mu    sync.Mutex
 	calls []string
@@ -30,7 +34,15 @@ func (f *Fake) Run(ctx context.Context, name string, args ...string) (string, er
 }
 
 // RunCmd writes the command line down, never its stdin.
-func (f *Fake) RunCmd(_ context.Context, c Cmd) (string, error) {
+func (f *Fake) RunCmd(ctx context.Context, c Cmd) (string, error) {
+	out, err := f.answer(c)
+	if limit := limitOf(ctx, 0); f.Takes[c.line()] > limit {
+		return out, fmt.Errorf("%s passed its limit of %s", c.line(), limit)
+	}
+	return out, err
+}
+
+func (f *Fake) answer(c Cmd) (string, error) {
 	line := c.line()
 	f.mu.Lock()
 	f.calls = append(f.calls, line)

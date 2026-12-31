@@ -29,6 +29,7 @@ type sd struct {
 	restartErr map[string]bool // each fails once: the restart that puts the old files back holds
 	result     string
 	journal    string
+	unit       string // what systemd says of a unit's file and time limits
 }
 
 func (s *sd) fileOf(u string) string {
@@ -72,6 +73,8 @@ func (s *sd) do(line string, _ []byte) (string, error, bool) {
 	case f[1] == "restart" || f[1] == "start":
 		s.started[f[len(f)-1]] = true
 		return "", nil, true
+	case f[1] == "show" && f[3] == "SourcePath":
+		return s.unit, nil, true
 	case f[1] == "show" && f[3] == "Result":
 		return s.result, nil, true
 	case f[1] == "stop" || f[1] == "disable":

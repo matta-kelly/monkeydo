@@ -154,16 +154,12 @@ func (c *stop) Thing() string { return c.marker }
 func (c *stop) Owned() bool   { return true }
 
 func (c *stop) Fix(ctx context.Context) (engine.Undo, error) {
-	undo := func(ctx context.Context) error {
-		_, err := c.ctl(ctx, "start", c.unit)
-		return err
-	}
-	_, err := c.ctl(ctx, "stop", c.unit)
-	return undo, err
+	undo := func(ctx context.Context) error { return sd.Start(ctx, c.ctl, c.unit) }
+	return undo, sd.Stop(ctx, c.ctl, c.unit)
 }
 
 func (c *stop) Healthy(ctx context.Context) error {
-	if _, err := c.ctl(ctx, "is-active", "--quiet", c.unit); err == nil {
+	if _, err := c.ctl(ctx, sd.IsActive, "--quiet", c.unit); err == nil {
 		return fmt.Errorf("%s is still running after stop", c.unit)
 	}
 	return nil
@@ -182,10 +178,7 @@ func (c *revive) Thing() string { return c.marker }
 func (c *revive) Owned() bool   { return false }
 
 func (c *revive) Fix(ctx context.Context) (engine.Undo, error) {
-	undo := func(ctx context.Context) error {
-		_, err := c.ctl(ctx, "stop", c.unit)
-		return err
-	}
+	undo := func(ctx context.Context) error { return sd.Stop(ctx, c.ctl, c.unit) }
 	base, err := sd.Restart(ctx, c.ctl, c.unit)
 	c.base = base
 	return undo, err

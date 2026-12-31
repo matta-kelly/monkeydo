@@ -8,7 +8,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/matta-kelly/monkeydo/node"
 	"github.com/matta-kelly/monkeydo/units"
 )
 
@@ -79,7 +78,7 @@ func pick(lines []string) string {
 // not there) is said as a failed start with the same lines, since the probe did not fail it.
 func notReady(ctx context.Context, sc scope, unit string, g Gate, since time.Time, cause error) error {
 	// the unit's own result: timeout, or exit-code when Podman ended it, which it does when a container dies
-	result, _ := sc.ctl()(ctx, "show", "-p", "Result", "--value", unit)
+	result, _ := sc.ctl()(ctx, units.Show, "-p", "Result", "--value", unit)
 	lines, _ := sc.journal(ctx, unit, since)
 	why := pick(lines)
 	held := false
@@ -108,16 +107,12 @@ func firstLine(s string) string {
 	return line
 }
 
-// settle restarts a changed unit and watches it settle. A gated .kube's restart returns only when its pod is healthy,
-// and may run as long as its probe needs to fail: it is given that long, and its failure says why.
+// settle restarts a changed unit and watches it settle. A gated .kube's restart returns only when its pod is healthy, and
+// its failure says why.
 func settle(ctx context.Context, sc scope, u string, w units.Window, g Gate) error {
 	ctl := sc.ctl()
 	since := time.Now().Add(-time.Second)
-	rctx := ctx
-	if g.Gated() {
-		rctx = node.WithLimit(ctx, g.Limit())
-	}
-	base, err := units.Restart(rctx, ctl, u)
+	base, err := units.Restart(ctx, ctl, u)
 	if err != nil {
 		if g.Gated() {
 			return notReady(ctx, sc, u, g, since, err)

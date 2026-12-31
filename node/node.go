@@ -30,9 +30,21 @@ type Node interface {
 type limitKey struct{}
 
 // WithLimit is ctx with a time limit for each command a Real node runs under it, in place of the node's own: a unit
-// whose start is held for its readiness probe takes as long as the probe, which the node's 60 seconds would end.
+// whose start is held for its readiness probe takes as long as the probe, which the node's 60 seconds would end. The time a
+// unit's start may take is units.Restart's to give.
 func WithLimit(ctx context.Context, d time.Duration) context.Context {
 	return context.WithValue(ctx, limitKey{}, d)
+}
+
+// limitOf is a command's time limit: the one ctx gives, else the node's own, 60 seconds when it has none.
+func limitOf(ctx context.Context, own time.Duration) time.Duration {
+	if l, ok := ctx.Value(limitKey{}).(time.Duration); ok {
+		return l
+	}
+	if own == 0 {
+		return 60 * time.Second
+	}
+	return own
 }
 
 // Cmd is a command with what Run does not give it: stdin, and environment added to the node's own.
@@ -64,13 +76,7 @@ func (r Real) Run(ctx context.Context, name string, args ...string) (string, err
 }
 
 func (r Real) RunCmd(ctx context.Context, c Cmd) (string, error) {
-	limit := r.Limit
-	if limit == 0 {
-		limit = 60 * time.Second
-	}
-	if l, ok := ctx.Value(limitKey{}).(time.Duration); ok {
-		limit = l
-	}
+	limit := limitOf(ctx, r.Limit)
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	var out bytes.Buffer

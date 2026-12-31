@@ -348,9 +348,11 @@ comes after it.
 - for each key git sets, git's value stands and the lane writes only the rest. If git sets `Restart=`, all the restarts
   are git's
 - git's `TimeoutStartSec=` stands, whatever it is. If it is shorter than the pod needs, the lane refuses the scope, by
-  app, with both times. `infinity` gets what the probe needs
-- the restart command (and the `restart` verb) gets the unit's start timeout plus 45 seconds, in place of the node's 60.
-  So a start that ends at its timeout can be stopped, and the unit's verdict comes before any limit of monkeydo's
+  app, with both times. `infinity` gets 5 minutes
+- each restart of an app gets the start timeout systemd has for its unit plus 45 seconds, in place of the node's 60: a
+  deploy, a put-back, a changed secret and the `restart` verb. There is one way to restart a unit and wait for it
+  (`units.Restart`), which asks systemd: no other code has the verb. So a start that ends at its timeout can be stopped,
+  and the unit's verdict comes before any limit of monkeydo's
 - the 10-second settle window starts after the restart returns, when the pod is already healthy, so it needs no change
 
 ### The tick limit

@@ -174,7 +174,7 @@ func (p pod) quadlets(ctx context.Context) []quadlet {
 func (p pod) restart(ctx context.Context, name string) error {
 	var errs []string
 	for _, u := range p.consumers(ctx, name) {
-		if _, err := p.ctl()(ctx, "restart", u); err != nil {
+		if _, err := units.Restart(ctx, p.ctl(), u); err != nil {
 			errs = append(errs, err.Error())
 		}
 	}

@@ -56,7 +56,7 @@ type state struct {
 }
 
 func look(ctx context.Context, ctl sd.Ctl, unit string) (state, error) {
-	out, err := ctl(ctx, "show", "-p", "LoadState", "-p", "UnitFileState", "-p", "ActiveState", unit)
+	out, err := ctl(ctx, sd.Show, "-p", "LoadState", "-p", "UnitFileState", "-p", "ActiveState", unit)
 	if err != nil {
 		return state{}, err
 	}
@@ -144,7 +144,7 @@ func (l Lane) Plan(ctx context.Context, src engine.Source, owned []string) ([]en
 // git still declares, one the lane keeps, and one this tick stops are left: their failure is real, or not yet a
 // retirement. A checkout whose history cannot be read has nothing to reset.
 func (l Lane) resets(ctx context.Context, src engine.Source, ctl sd.Ctl, listed, owned map[string]bool) ([]engine.Change, error) {
-	out, err := ctl(ctx, "list-units", "--plain", "--no-legend", "--no-pager", "--state=failed")
+	out, err := ctl(ctx, sd.ListUnits, "--plain", "--no-legend", "--no-pager", "--state=failed")
 	if err != nil {
 		return nil, err
 	}
@@ -216,14 +216,14 @@ func (c *reset) Thing() string { return c.unit }
 func (c *reset) Owned() bool   { return false }
 
 func (c *reset) Fix(ctx context.Context) (engine.Undo, error) {
-	if _, err := sd.System(c.n)(ctx, "reset-failed", c.unit); err != nil {
+	if _, err := sd.System(c.n)(ctx, sd.ResetFailed, c.unit); err != nil {
 		return nil, err
 	}
 	return engine.NoWayBack("the failed state of a unit with no file is only a record"), nil
 }
 
 func (c *reset) Healthy(ctx context.Context) error {
-	if _, err := sd.System(c.n)(ctx, "is-failed", "--quiet", c.unit); err == nil {
+	if _, err := sd.System(c.n)(ctx, sd.IsFailed, "--quiet", c.unit); err == nil {
 		return fmt.Errorf("%s is still failed after reset-failed", c.unit)
 	}
 	return nil
@@ -264,19 +264,19 @@ func (c *change) up(ctx context.Context) (engine.Undo, error) {
 	undo := func(ctx context.Context) error {
 		var errs []error
 		if started {
-			if _, err := ctl(ctx, "stop", c.unit); err != nil {
+			if err := sd.Stop(ctx, ctl, c.unit); err != nil {
 				errs = append(errs, err)
 			}
 		}
 		if enabled {
-			if _, err := ctl(ctx, "disable", c.unit); err != nil {
+			if _, err := ctl(ctx, sd.Disable, c.unit); err != nil {
 				errs = append(errs, err)
 			}
 		}
 		return errors.Join(errs...)
 	}
 	if c.st.canEnable {
-		if _, err := ctl(ctx, "enable", c.unit); err != nil {
+		if _, err := ctl(ctx, sd.Enable, c.unit); err != nil {
 			return undo, err
 		}
 		enabled = true
@@ -300,26 +300,26 @@ func (c *change) down(ctx context.Context) (engine.Undo, error) {
 	undo := func(ctx context.Context) error {
 		var errs []error
 		if disabled {
-			if _, err := ctl(ctx, "enable", c.unit); err != nil {
+			if _, err := ctl(ctx, sd.Enable, c.unit); err != nil {
 				errs = append(errs, err)
 			}
 		}
 		if stopped {
-			if _, err := ctl(ctx, "start", c.unit); err != nil {
+			if err := sd.Start(ctx, ctl, c.unit); err != nil {
 				errs = append(errs, err)
 			}
 		}
 		return errors.Join(errs...)
 	}
 	if c.st.active {
-		if _, err := ctl(ctx, "stop", c.unit); err != nil {
+		if err := sd.Stop(ctx, ctl, c.unit); err != nil {
 			return undo, err
 		}
 		stopped = true
 	}
 	if c.st.load == "loaded" {
 		if c.st.enabled {
-			if _, err := ctl(ctx, "disable", c.unit); err != nil {
+			if _, err := ctl(ctx, sd.Disable, c.unit); err != nil {
 				return undo, err
 			}
 			disabled = true
@@ -338,7 +338,7 @@ func (c *change) down(ctx context.Context) (engine.Undo, error) {
 		}
 	}
 	if len(links) > 0 {
-		_, err = ctl(ctx, "daemon-reload")
+		_, err = ctl(ctx, sd.DaemonReload)
 	}
 	return undo, err
 }
@@ -348,7 +348,7 @@ func (c *change) down(ctx context.Context) (engine.Undo, error) {
 func (c *change) Healthy(ctx context.Context) error {
 	ctl := c.ctl()
 	if !c.start {
-		if _, err := ctl(ctx, "is-active", "--quiet", c.unit); err == nil {
+		if _, err := ctl(ctx, sd.IsActive, "--quiet", c.unit); err == nil {
 			return fmt.Errorf("%s is still running after stop", c.unit)
 		}
 		return nil

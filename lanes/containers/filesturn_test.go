@@ -27,8 +27,8 @@ func (s *slowFiles) write(context.Context, string, []byte) error {
 }
 
 func (s *slowFiles) ctl() units.Ctl {
-	return func(_ context.Context, args ...string) (string, error) {
-		if args[0] == "daemon-reload" && s.writing.Load() != 0 {
+	return func(_ context.Context, verb units.Verb, _ ...string) (string, error) {
+		if verb == units.DaemonReload && s.writing.Load() != 0 {
 			s.t.Error("systemd read the files while an app's were half written")
 		}
 		return "", nil

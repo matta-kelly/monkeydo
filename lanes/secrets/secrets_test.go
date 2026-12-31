@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/matta-kelly/monkeydo/engine"
 	"github.com/matta-kelly/monkeydo/node"
@@ -23,6 +24,7 @@ type box struct {
 	sickWith map[string]string
 	started  map[string]string // unit -> the value of its secret when it last started
 	claims   map[string]string // unit -> the secret it claims
+	unit     string            // what systemd says of a unit's file and time limits
 }
 
 func (b *box) do(line string, stdin []byte) (string, error, bool) {
@@ -61,6 +63,8 @@ func (b *box) do(line string, stdin []byte) (string, error, bool) {
 		return "", errors.New("exit status 1"), true
 	case f[0] == "systemctl" && f[1] == "is-active":
 		return "", nil, true
+	case f[0] == "systemctl" && f[1] == "show" && f[3] == "SourcePath":
+		return b.unit, nil, true
 	case f[0] == "systemctl" && f[1] == "show":
 		return "0", nil, true
 	}
@@ -227,5 +231,26 @@ func TestAJobThatClaimsASecretIsNotRestarted(t *testing.T) {
 	}
 	if _, ok := w.box.started["renovate.service"]; ok {
 		t.Fatal("a job was restarted: it reads the new value at its next run")
+	}
+}
+
+func TestASlowAppTakesAChangedSecretAndIsGivenItsTimeWhenItIsPutBack(t *testing.T) {
+	w := newWorld(t)
+	w.quadlet("shop", "shop-key")
+	w.seal("shop-key", "sealed:old")
+	w.tick()
+	w.box.unit = "SourcePath=/etc/containers/systemd/shop.kube\nTimeoutStartUSec=2min"
+	w.node.Takes = map[string]time.Duration{"systemctl restart shop.service": 100 * time.Second}
+	w.seal("shop-key", "sealed:new")
+	if res := w.tick(); !res.OK() || w.box.secrets["shop-key"] != "new" {
+		t.Fatalf("a slow start within its time undid the secret: %+v", res.Failed)
+	}
+
+	w.box.sick["shop.service"] = true
+	w.box.sickWith["shop.service"] = "bad"
+	w.seal("shop-key", "sealed:bad")
+	res := w.tick()
+	if f := res.Failed["secrets"]; len(f) != 1 || f[0].Step != "healthy" || w.box.secrets["shop-key"] != "new" {
+		t.Fatalf("%+v, secret %q; log:\n%s", f, w.box.secrets["shop-key"], w.log.String())
 	}
 }

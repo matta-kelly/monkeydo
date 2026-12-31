@@ -139,7 +139,7 @@ func quiet(name string, p map[string]string) bool {
 
 // show is the properties of a unit that decide what is expected of it.
 func show(ctx context.Context, ctl sd.Ctl, unit string) (map[string]string, error) {
-	out, err := ctl(ctx, "show", "-p", "LoadState", "-p", "ActiveState", "-p", "Type", "-p", "RemainAfterExit", "-p", "TriggeredBy", unit)
+	out, err := ctl(ctx, sd.Show, "-p", "LoadState", "-p", "ActiveState", "-p", "Type", "-p", "RemainAfterExit", "-p", "TriggeredBy", unit)
 	if err != nil {
 		return nil, fmt.Errorf("systemctl show %s: %v", unit, err)
 	}

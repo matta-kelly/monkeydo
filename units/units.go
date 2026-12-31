@@ -22,29 +22,68 @@ type Window struct {
 var Default = Window{For: 10 * time.Second, Step: time.Second}
 
 // Ctl runs systemctl in one scope: the system's, or an account's (systemctl --user -M <account>@).
-type Ctl func(ctx context.Context, args ...string) (string, error)
+type Ctl func(ctx context.Context, verb Verb, args ...string) (string, error)
+
+// Verb is a verb of systemctl. One that waits for a unit (start, restart, stop) is this package's own: Start, Restart and
+// Stop take it, with the time the unit may need (limit.go), so no other code can wait for a unit without it.
+type Verb struct{ words string }
+
+func (v Verb) args(more []string) []string { return append(strings.Fields(v.words), more...) }
+
+// The verbs that wait for no unit.
+var (
+	Show         = Verb{"show"}
+	IsActive     = Verb{"is-active"}
+	IsFailed     = Verb{"is-failed"}
+	ListUnits    = Verb{"list-units"}
+	ResetFailed  = Verb{"reset-failed"}
+	DaemonReload = Verb{"daemon-reload"}
+	Reload       = Verb{"reload"}
+	Enable       = Verb{"enable"}
+	Disable      = Verb{"disable"}
+	StartNoWait  = Verb{"start --no-block"}
+
+	start   = Verb{"start"}
+	restart = Verb{"restart"}
+	stop    = Verb{"stop"}
+)
 
 // System is the system's systemctl on a node.
 func System(n node.Node) Ctl {
-	return func(ctx context.Context, args ...string) (string, error) { return n.Run(ctx, "systemctl", args...) }
+	return func(ctx context.Context, verb Verb, args ...string) (string, error) {
+		return n.Run(ctx, "systemctl", verb.args(args)...)
+	}
 }
 
 // Account is an account's own systemd on a node, reached from root without a login.
 func Account(n node.Node, account string) Ctl {
-	return func(ctx context.Context, args ...string) (string, error) {
-		return n.Run(ctx, "systemctl", append([]string{"--user", "-M", account + "@"}, args...)...)
+	return func(ctx context.Context, verb Verb, args ...string) (string, error) {
+		return n.Run(ctx, "systemctl", append([]string{"--user", "-M", account + "@"}, verb.args(args)...)...)
 	}
 }
 
-// Restart restarts unit (clearing the start counter first), and returns its restart count right after, the base Settle compares with.
+// Restart restarts unit (clearing the start counter first), waits as long as its start may take, and returns its restart
+// count right after, the base Settle compares with.
 func Restart(ctx context.Context, ctl Ctl, unit string) (string, error) {
 	// a restart on purpose is no start the rate limit is for: a unit that systemd restarted by itself (Restart=always) in
 	// the last minutes would refuse it as "start request repeated too quickly", and a rollback would fail for it
-	_, _ = ctl(ctx, "reset-failed", unit)
-	if _, err := ctl(ctx, "restart", unit); err != nil {
+	_, _ = ctl(ctx, ResetFailed, unit)
+	if _, err := ctl(starting(ctx, ctl, unit), restart, unit); err != nil {
 		return "", err
 	}
 	return restarts(ctx, ctl, unit)
+}
+
+// Start starts unit, and waits as long as its start may take. One that runs is left as it is.
+func Start(ctx context.Context, ctl Ctl, unit string) error {
+	_, err := ctl(starting(ctx, ctl, unit), start, unit)
+	return err
+}
+
+// Stop stops unit, and waits as long as its stop may take.
+func Stop(ctx context.Context, ctl Ctl, unit string) error {
+	_, err := ctl(stopping(ctx, ctl, unit), stop, unit)
+	return err
 }
 
 // Settle watches unit for the window: healthy if it never fails, ends active, and its restart count stays at base. A
@@ -58,14 +97,14 @@ func Settle(ctx context.Context, ctl Ctl, unit, base string, w Window) error {
 			case <-time.After(w.Step):
 			}
 		}
-		if _, err := ctl(ctx, "is-failed", "--quiet", unit); err == nil {
+		if _, err := ctl(ctx, IsFailed, "--quiet", unit); err == nil {
 			return fmt.Errorf("%s failed", unit)
 		}
 	}
 	if strings.HasSuffix(unit, "-build.service") {
 		return nil
 	}
-	if _, err := ctl(ctx, "is-active", "--quiet", unit); err != nil {
+	if _, err := ctl(ctx, IsActive, "--quiet", unit); err != nil {
 		return fmt.Errorf("%s is not active", unit)
 	}
 	now, err := restarts(ctx, ctl, unit)
@@ -79,7 +118,7 @@ func Settle(ctx context.Context, ctl Ctl, unit, base string, w Window) error {
 }
 
 func restarts(ctx context.Context, ctl Ctl, unit string) (string, error) {
-	out, err := ctl(ctx, "show", "-p", "NRestarts", "--value", unit)
+	out, err := ctl(ctx, Show, "-p", "NRestarts", "--value", unit)
 	return strings.TrimSpace(out), err
 }
 

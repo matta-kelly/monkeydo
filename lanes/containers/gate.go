@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -37,11 +36,6 @@ const Margin = 30 * time.Second
 
 // DefaultStart is systemd's own start timeout, which a .kube unit has when nothing sets one (Quadlet sets none).
 const DefaultStart = 90 * time.Second
-
-// settleLimit is what a restart's command gets beyond the unit's start timeout, so the unit's own verdict comes
-// first and a limit of monkeydo's never hides it: a start that ends at its timeout is then stopped, which takes the
-// containers' grace of 10 seconds and more.
-const settleLimit = 45 * time.Second
 
 // What systemd gives a gated pod that stops: it starts again after RestartAfter, and at most StartLimitBurst times in
 // StartLimitInterval, after which the unit stays failed.
@@ -74,7 +68,7 @@ func tickLimit(src engine.Source) time.Duration {
 	}
 	for _, s := range settings(map[string][]byte{"u": data}, "u") {
 		if s.section == "Service" && s.key == "TimeoutStartSec" {
-			if d, err := systemdTime(s.value); err == nil {
+			if d, err := units.Span(s.value); err == nil {
 				return d
 			}
 		}
@@ -124,14 +118,15 @@ func (g Gate) Gated() bool { return g.Annotated && g.Probed }
 // Need is the start timeout a gated pod's probe needs: its time to fail, and the margin.
 func (g Gate) Need() time.Duration { return g.Fail + Margin }
 
-// Limit is how long a restart of the unit may run before monkeydo ends it: the unit's own start timeout, and a little
-// more. A unit with no start timeout is given what its probe needs.
+// Limit is the longest a restart of the unit takes, as the tick plans its time: the unit's own start timeout, and the stop
+// after a start that ends at it. A unit with no start timeout is given what its probe needs. What ends the restart itself
+// is units.Restart's, from the timeout systemd has.
 func (g Gate) Limit() time.Duration {
 	start := g.Start
 	if start == 0 {
 		start = g.Need()
 	}
-	return start + settleLimit
+	return start + units.Grace
 }
 
 // gateOf is the gate of one .kube in a render: its YAML (Yaml=) and its settings, the file's and its drop-ins'.
@@ -143,7 +138,7 @@ func gateOf(want map[string][]byte, file string) (Gate, error) {
 			g.UserNS = s.value
 		}
 		if s.key == "TimeoutStartSec" && s.section == "Service" {
-			d, err := systemdTime(s.value)
+			d, err := units.Span(s.value)
 			if err != nil {
 				return g, fmt.Errorf("%s: TimeoutStartSec=%s: %v", file, s.value, err)
 			}
@@ -354,34 +349,6 @@ func hasKey(set []setting, section, key string) bool {
 		}
 	}
 	return false
-}
-
-// systemdTime is a systemd time span: seconds, or numbers with units (5min, 1h 30s). infinity and 0 are none (0).
-func systemdTime(v string) (time.Duration, error) {
-	v = strings.TrimSpace(v)
-	if v == "infinity" || v == "" {
-		return 0, nil
-	}
-	units := map[string]time.Duration{"": time.Second, "s": time.Second, "sec": time.Second, "second": time.Second, "seconds": time.Second,
-		"m": time.Minute, "min": time.Minute, "minute": time.Minute, "minutes": time.Minute, "h": time.Hour, "hr": time.Hour,
-		"hour": time.Hour, "hours": time.Hour, "ms": time.Millisecond, "msec": time.Millisecond, "us": time.Microsecond, "usec": time.Microsecond}
-	var total time.Duration
-	for _, part := range strings.Fields(v) {
-		i := 0
-		for i < len(part) && (part[i] >= '0' && part[i] <= '9' || part[i] == '.') {
-			i++
-		}
-		n, err := strconv.ParseFloat(part[:i], 64)
-		if err != nil {
-			return 0, fmt.Errorf("not a time span")
-		}
-		unit, ok := units[part[i:]]
-		if !ok {
-			return 0, fmt.Errorf("not a time span")
-		}
-		total += time.Duration(n * float64(unit))
-	}
-	return total, nil
 }
 
 // secs is a duration as the lane writes it: whole seconds.
